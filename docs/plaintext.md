@@ -12,6 +12,8 @@
 
 **Verificacoes historicas:** em 04/11/2026, foram registradas 215 verificacoes HTTP em copia temporaria com SQLite e conferencia do cadastro de Produtos com accordion e cinco abas no Chrome local, em desktop e celular; Valores foi conferido em 03/11/2026. As capturas e verificacoes visuais nao foram refeitas em 12/11/2026. Os testes isolados nao comprovam integracao ou concorrencia MySQL; a conferencia visual especifica dos quatro accordions de associacoes permanece pendente. A integracao de 30/10/2026 esta registrada em `docs/conversao_produtos.md`.
 
+**Auditoria complementar de menus (23/11/2026):** ver `docs/auditoria_menu.md` para a conferencia das 13 aplicacoes de producao e das 28 opcoes do catalogo Produtos, pendencias de schema/registro e resultados dos testes isolados. Essa auditoria usou somente consultas em producao e nao executou migracoes ou seeds.
+
 ## 1. Objetivo
 
 Este documento descreve o estado atual do sistema Allop e os padroes que devem ser preservados em manutencoes, correcoes e novos desenvolvimentos.
@@ -270,6 +272,8 @@ O endpoint exige sessao, mas nao confere permissoes por acao, token CSRF ou meto
 
 O envio da proposta em `api/compras/cp_compras.php` seleciona a primeira conta por `Codigo` crescente com o mesmo `cd_id` e `empresa_id` do pedido, `Habilitado = 1` e `Status = 'Ativo'`. Se houver varias contas elegiveis, usa a de menor codigo; sem conta elegivel, interrompe o envio. Os destinatarios vem dos usuarios ativos do fornecedor em `pf_usuarios`/`pf_usuario_fornecedor`; o cadastro `cp_compras_emails` nao substitui essa consulta.
 
+Conferencia de estrutura em 23/11/2026: no banco de producao configurado em `config/database producao.php`, `config_email` ainda nao possui `cd_id`/`empresa_id` e `urls_allop` nao existe. Isso provoca `Unknown column cd_id in where clause` no envio de proposta. O script `scripts/compras_email_estrutura.sql` prepara a compatibilizacao sem executar o seed completo: acrescenta somente colunas ausentes, inicialmente nulas, e cria `urls_allop` se ausente. Depois da aplicacao manual, vincular a conta SMTP ao CD/empresa pelo cadastro de e-mail e cadastrar a URL real do modulo `apPF` para o mesmo par. O script nao atribui vinculos ou URLs por suposicao. Nesta conferencia foram feitas apenas consultas; a migracao e o envio SMTP nao foram executados.
+
 `includes/smtp_mailer.php` implementa o transporte por socket, sem biblioteca adicional:
 
 - `ModoSSL = S` e porta 465: SSL implicito; em outra porta, usa STARTTLS e repete EHLO;
@@ -337,7 +341,7 @@ Regras atuais:
 - quando a tabela `cp_depara_cor` existe e esta preenchida, a API usa o de/para entre cor do fornecedor e `produtos_cor.Codigo` para sugerir a cor KidStok;
 - tamanho e cor tambem podem ser selecionados por Select2 a partir de `produtos_tamanho` e `produtos_cor`;
 - campos sem origem em compras e campos com relacionamento usam Select2 remoto na propria API;
-- os campos `setor_laranja` e `preco_cheio` usam toggles Sim/Nao por item, tamanho ou cor;
+- os campos `preco_cheio` e `setor_laranja` usam toggles Sim/Nao no bloco Dados do item, junto de `Somar tamanho/cor duplicado`; a grade mantem os controles por cor, sem repetir os campos no cabecalho de cada tamanho;
 - quando `preco_cheio` e Sim, o Atacado acompanha o Varejo; o valor anterior do Atacado fica preservado para restauracao ao voltar para Nao;
 - o item possui a opcao `Somar tamanho/cor duplicado`, marcada por padrao na geracao e na reabertura. E uma opcao de processamento, sem coluna propria persistida; desmarca-la vale para o envio atual. A tela e a API usam `S` quando a propriedade esta ausente, respeitando `N` explicito. Quando marcada, juntam referencias completas repetidas no grupo antes de validar/gravar, somam as quantidades e usam o maior preco entre as linhas agrupadas;
 - campos tributarios obrigatorios incluem `cfop`, `cfop_propria`, `cst_icms`, `cst_pis`, `cst_cofins` e `cst_ipi`;
@@ -359,7 +363,7 @@ Acoes de `api/compras/pre_cadastro_produtos.php`:
 | `get` | Carrega um pre-cadastro existente com cabecalho, itens, tamanhos, cores e status de consolidacao. |
 | `save` | Insere `pre_cadastro`, `pre_cadastro_item` e `pre_cadastro_item_pro`. |
 | `update` | Atualiza um pre-cadastro ainda nao consolidado, recriando os filhos dentro da transacao. |
-| `consolidate` | Gera `produtos_cab` a partir de `pre_cadastro_item`, gera `produtos_cab_grade` a partir de `pre_cadastro_item_pro` usando campos do item, grava `Consolidado = 'N'` nos produtos gerados e marca `pre_cadastro.consolidado = 1`. |
+| `consolidate` | Gera `produtos_cab` a partir de `pre_cadastro_item` e `produtos_cab_grade` a partir de `pre_cadastro_item_pro` usando campos do item, com `Consolidado = 'S'` em ambas as tabelas. Insere cada variação em `produtos` e marca `pre_cadastro.consolidado = 1` na mesma transação. |
 | `generate_purchase` | Gera pedidos na tabela `compras` e itens em `compras_itens` a partir de pre-cadastro consolidado, depois move o pre-cadastro para historico. |
 | `history` | Move o registro para `pre_cadastro_hst`, `pre_cadastro_item_hst` e `pre_cadastro_item_pro_hst`, criando ou alinhando colunas historicas antes da copia. A tela oferece a acao apenas para consolidados, mas a API nao valida esse estado. |
 
@@ -373,7 +377,7 @@ Regras da listagem:
 - o botao `Historico` aparece apenas quando `consolidado = 1` e possui tooltip `Move pre cadastro para historico`;
 - ao gerar compra, cada registro de `pre_cadastro_item` gera um pedido novo em `compras`;
 - cada registro de `pre_cadastro_item_pro` do item gera uma linha em `compras_itens`;
-- a consolidacao grava em `produtos_cab` e `produtos_cab_grade` com `Consolidado = 'N'`; para gerar compra, a referencia tambem precisa existir em `produtos.Distribuidora`. A acao de consolidacao desta API nao insere diretamente em `produtos`;
+- a consolidação grava cada variação em `produtos` com código, GTIN e código de barras seguindo a regra do cadastro de produtos. A geração de compra usa a referência gravada em `produtos.Distribuidora`;
 - `pre_cadastro_item_pro.referencia` e validada contra `produtos.Distribuidora`;
 - o numero de cada novo pedido e calculado por `MAX(Pedido) + 1` dentro do CD;
 - `compras_itens.Produto` recebe o `produtos.Codigo` localizado pela `Distribuidora`, para preservar a chave estrangeira;
@@ -415,6 +419,8 @@ O frontend apresenta os itens em accordions. Cada item contem tamanhos, cada tam
 
 Na grade de cores, os campos Quantidade, Preco proposto, Franqueado e Loja podem ser editados quando o pedido esta editavel. A edicao em massa do item permite aplicar Quantidade total, Preco proposto, Franqueado e Loja aos tamanhos marcados como Destino; depois da aplicacao, os destinos sao desmarcados e os campos da edicao em massa sao limpos.
 
+Ao lado do Preco proposto da edicao em massa, `Calcular e aplicar` calcula Loja = Preco proposto x Markup Total e Franqueado = Loja / Markup Franquia, com arredondamento monetario. Exige preco e markups maiores que zero e ao menos um Destino selecionado; usa a mesma aplicacao em massa, incluindo Quantidade total se preenchida. Os tamanhos nao selecionados preservam seus valores.
+
 O formulario de compra usa layout em duas colunas em desktop:
 
 - coluna principal com dados do pedido e itens;
@@ -422,6 +428,8 @@ O formulario de compra usa layout em duas colunas em desktop:
 - em telas menores o resumo vai para o topo do conteudo.
 
 No resumo ficam `Salvar alteracoes`, `Imprimir PDF`, `Enviar Proposta`, `Enviar Fornecedor`, `Aprovar` e `Recusar`, exibidos conforme status, publicacao, localizacao, fotos e alteracoes pendentes.
+
+A secao Itens do pedido possui `Adicionar item` no cabecalho e no rodape, depois da lista. Ambos usam o mesmo evento `.js-add-cp-item`: exigem fornecedor, sincronizam os dados atuais, recolhem os itens anteriores, criam e abrem o novo item na aba Dados e posicionam o foco no editor. Os dois botoes ficam desabilitados em modo de somente visualizacao.
 
 No cabecalho do `cp_compras_form`, a linha de datas exibe `Criacao` (`Inclusao`), `Publicacao` (`DataPedido`), `Envio Fornecedor` (`DataHoraEnvioFornecedor`) e `Resposta Fornecedor` (`DataHoraRespostaFornecedor`).
 
@@ -441,15 +449,16 @@ Regras de gravacao e validacao:
 - envio de proposta ao fornecedor exige categoria informada;
 - o frontend exige ao menos um item confirmado;
 - uma referencia nao pode aparecer mais de uma vez no mesmo pedido;
-- item ativo deve ter ao menos um tamanho ativo;
-- tamanho ativo deve ter nome, quantidade total maior que zero e ao menos uma cor ativa;
+- item ativo deve ter ao menos um tamanho cadastrado;
+- tamanho ativo deve ter nome e ao menos uma cor ativa;
 - tamanho duplicado no mesmo item e bloqueado;
 - cor duplicada no mesmo tamanho e bloqueada;
 - o rateio e um recurso auxiliar para distribuir quantidade entre cores;
 - percentual de rateio, total do rateio, conjunto de cores do rateio e soma das quantidades das cores nao bloqueiam o salvamento do pedido;
-- quantidades zeradas inativam cores automaticamente;
-- tamanho sem cor ativa ou com quantidade total zero e inativado;
-- item sem tamanho ativo e inativado;
+- salvar inativa o item quando nenhuma cor ativa da sua grade tem quantidade positiva;
+- em um item com quantidade positiva, salvar preserva o status dos tamanhos e cores com quantidade zero;
+- tamanho sem cor ativa e inativado;
+- inativar um item inativa os tamanhos e cores do proprio item;
 - item ou tamanho inativo zera seus totais de quantidade e valor;
 - itens/tamanhos/cores inativos nao disparam validacoes de rateio;
 - o total do pedido e recalculado no servidor pela soma dos totais das cores ativas;

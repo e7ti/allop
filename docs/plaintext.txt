@@ -293,7 +293,7 @@ Acoes de `api/compras/pre_cadastro_produtos.php`:
 | `get` | Carrega um pre-cadastro existente com cabecalho, itens, tamanhos, cores e status de consolidacao. |
 | `save` | Insere `pre_cadastro`, `pre_cadastro_item` e `pre_cadastro_item_pro`. |
 | `update` | Atualiza um pre-cadastro ainda nao consolidado, recriando os filhos dentro da transacao. |
-| `consolidate` | Gera `produtos_cab` a partir de `pre_cadastro_item`, gera `produtos_cab_grade` a partir de `pre_cadastro_item_pro` usando campos do item, grava `Consolidado = 'N'` nos produtos gerados e marca `pre_cadastro.consolidado = 1`. |
+| `consolidate` | Gera `produtos_cab` a partir de `pre_cadastro_item` e `produtos_cab_grade` a partir de `pre_cadastro_item_pro` usando campos do item, com `Consolidado = 'S'` em ambas as tabelas. Insere cada variação em `produtos` e marca `pre_cadastro.consolidado = 1` na mesma transação. |
 | `generate_purchase` | Gera pedidos na tabela `compras` e itens em `compras_itens` a partir de pre-cadastro consolidado, depois move o pre-cadastro para historico. |
 | `history` | Move registros consolidados para `pre_cadastro_hst`, `pre_cadastro_item_hst` e `pre_cadastro_item_pro_hst`, criando ou alinhando colunas historicas antes da copia. |
 
@@ -371,15 +371,16 @@ Regras de gravacao e validacao:
 - envio de proposta ao fornecedor exige categoria informada;
 - o frontend exige ao menos um item confirmado;
 - uma referencia nao pode aparecer mais de uma vez no mesmo pedido;
-- item ativo deve ter ao menos um tamanho ativo;
-- tamanho ativo deve ter nome, quantidade total maior que zero e ao menos uma cor ativa;
+- item ativo deve ter ao menos um tamanho cadastrado;
+- tamanho ativo deve ter nome e ao menos uma cor ativa;
 - tamanho duplicado no mesmo item e bloqueado;
 - cor duplicada no mesmo tamanho e bloqueada;
 - o rateio e um recurso auxiliar para distribuir quantidade entre cores;
 - percentual de rateio, total do rateio, conjunto de cores do rateio e soma das quantidades das cores nao bloqueiam o salvamento do pedido;
-- quantidades zeradas inativam cores automaticamente;
-- tamanho sem cor ativa ou com quantidade total zero e inativado;
-- item sem tamanho ativo e inativado;
+- salvar inativa o item quando nenhuma cor ativa da sua grade tem quantidade positiva;
+- em um item com quantidade positiva, salvar preserva o status dos tamanhos e cores com quantidade zero;
+- tamanho sem cor ativa e inativado;
+- inativar um item inativa os tamanhos e cores do proprio item;
 - item ou tamanho inativo zera seus totais de quantidade e valor;
 - itens/tamanhos/cores inativos nao disparam validacoes de rateio;
 - o total do pedido e recalculado no servidor pela soma dos totais das cores ativas;

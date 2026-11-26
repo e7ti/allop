@@ -425,9 +425,29 @@ function saveForm($form) {
     });
 }
 
+const permissionColumns = {
+    visualizar: 'Ver',
+    inserir: 'Inserir',
+    editar: 'Editar',
+    excluir: 'Excluir',
+    imprimir: 'Imprimir',
+    exportar: 'Exportar',
+    processar: 'Processar'
+};
+
 function initPerfilAplicacoes() {
     $('#perfil_id').on('change', loadPerfilAplicacoes);
     $('#btn-salvar-perfil-apps').on('click', savePerfilAplicacoes);
+    $('#perfil-apps-accordion').on('change', '.permission-check, .permission-toggle', function () {
+        const $checkbox = $(this);
+        const $table = $checkbox.closest('.permission-table');
+        if ($checkbox.hasClass('permission-toggle-row')) {
+            $checkbox.closest('tr').find('.permission-check').prop('checked', this.checked);
+        } else if (this.dataset.column) {
+            $table.find('.permission-check[data-field="' + this.dataset.column + '"]').prop('checked', this.checked);
+        }
+        updatePermissionToggles($table);
+    });
 
     if (Number(window.perfilAplicacoesConfig.perfilId || 0) > 0) {
         const perfilId = Number(window.perfilAplicacoesConfig.perfilId);
@@ -522,6 +542,9 @@ function loadPerfilAplicacoes() {
             }
 
             $accordion.html(renderPerfilAplicacoesAccordion(rows)).removeClass('d-none');
+            $accordion.find('.permission-table').each(function () {
+                updatePermissionToggles($(this));
+            });
             $empty.addClass('d-none').text('');
             $save.prop('disabled', false);
         })
@@ -556,14 +579,14 @@ function renderPerfilAplicacoesAccordion(rows) {
             '<div class="table-responsive">' +
             '<table class="table table-custom align-middle permission-table mb-0">' +
             '<thead><tr>' +
-            '<th>Aplicação / Modulo</th>' +
-            '<th>Ver</th>' +
-            '<th>Inserir</th>' +
-            '<th>Editar</th>' +
-            '<th>Excluir</th>' +
-            '<th>Imprimir</th>' +
-            '<th>Exportar</th>' +
-            '<th>Processar</th>' +
+            '<th scope="col" class="permission-row-heading">Aplicação / Módulo</th>' +
+            '<th scope="col" class="permission-row-heading text-center">Todas</th>' +
+            Object.entries(permissionColumns).map(function ([column, label]) {
+                return '<th scope="col"><label class="permission-column-label d-inline-flex align-items-center gap-2">' +
+                    '<input class="form-check-input permission-toggle m-0" type="checkbox" data-column="' + column +
+                    '" aria-label="Permissão ' + label + ' para todas as aplicações de ' + escapeAttr(menu) + '">' +
+                    '<span>' + label + '</span></label></th>';
+            }).join('') +
             '</tr></thead>' +
             '<tbody>' + apps.map(permissionRow).join('') + '</tbody>' +
             '</table>' +
@@ -575,31 +598,33 @@ function renderPerfilAplicacoesAccordion(rows) {
 }
 
 function permissionRow(row) {
-    const columns = ['visualizar', 'inserir', 'editar', 'excluir', 'imprimir', 'exportar', 'processar'];
-    const checks = columns.map(function (column) {
+    const name = row.aplicacao_nome || row.rota || row.aplicacao_id;
+    const checks = Object.entries(permissionColumns).map(function ([column, label]) {
         const checked = Number(row[column]) === 1 ? ' checked' : '';
-        return '<td data-label="' + columnLabel(column) + '">' +
-            '<input class="form-check-input permission-check" type="checkbox" data-field="' + column + '"' + checked + '>' +
+        return '<td data-label="' + label + '">' +
+            '<input class="form-check-input permission-check" type="checkbox" data-field="' + column +
+            '" aria-label="' + label + ': ' + escapeAttr(name) + '"' + checked + '>' +
             '</td>';
     }).join('');
 
     return '<tr data-aplicacao-id="' + row.aplicacao_id + '">' +
         '<td data-label="Aplicação"><strong>' + escapeHtml(row.aplicacao_nome || '') + '</strong><span class="permission-route">' + escapeHtml(row.rota || '') + '</span></td>' +
+        '<td data-label="Todas as permissões" class="text-center"><input class="form-check-input permission-toggle permission-toggle-row" type="checkbox"' +
+        ' aria-label="Todas as permissões de ' + escapeAttr(name) + '"></td>' +
         checks +
         '</tr>';
 }
 
-function columnLabel(column) {
-    const labels = {
-        visualizar: 'Ver',
-        inserir: 'Inserir',
-        editar: 'Editar',
-        excluir: 'Excluir',
-        imprimir: 'Imprimir',
-        exportar: 'Exportar',
-        processar: 'Processar'
-    };
-    return labels[column] || column;
+function updatePermissionToggles($table) {
+    $table.find('.permission-toggle').each(function () {
+        const column = this.dataset.column;
+        const $checks = column
+            ? $table.find('.permission-check[data-field="' + column + '"]')
+            : $(this).closest('tr').find('.permission-check');
+        const checked = $checks.filter(':checked').length;
+        this.checked = checked > 0 && checked === $checks.length;
+        this.indeterminate = checked > 0 && checked < $checks.length;
+    });
 }
 
 function savePerfilAplicacoes() {
@@ -614,7 +639,7 @@ function savePerfilAplicacoes() {
     $('#perfil-apps-accordion tr[data-aplicacao-id]').each(function () {
         const $row = $(this);
         const item = { aplicacao_id: Number($row.data('aplicacao-id')) };
-        ['visualizar', 'inserir', 'editar', 'excluir', 'imprimir', 'exportar', 'processar'].forEach(function (column) {
+        Object.keys(permissionColumns).forEach(function (column) {
             item[column] = $row.find('[data-field="' + column + '"]').is(':checked') ? 1 : 0;
         });
         permissions.push(item);
@@ -1263,29 +1288,38 @@ let preCadastroGroups = [];
 function initPreCadastroProdutos() {
     const cfg = window.preCadastroProdutosConfig;
     window.AllopPreCadastroFotos.init();
-    $('#pre-cadastro-pedido').select2({
-        width: '100%',
-        placeholder: 'Digite para pesquisar o pedido',
-        allowClear: true,
-        ajax: {
-            url: cfg.api,
-            dataType: 'json',
-            delay: 250,
-            data: params => ({ action: 'options', type: 'pedidos', q: params.term || '' }),
-            processResults: response => ({ results: response.results || [] })
-        }
-    });
-
-    $('#btn-pre-cadastro-preview').on('click', loadPreCadastroPreview);
     $('#btn-pre-cadastro-save').on('click', savePreCadastroProdutos);
 
-    if (Number(cfg.preCadastroId || 0) > 0) {
-        preparePreCadastroEditToolbar();
-        loadPreCadastroEdit(Number(cfg.preCadastroId));
+    if (cfg.preCadastroId > 0) {
+        loadPreCadastroEdit(cfg.preCadastroId);
+    } else if (cfg.pedidoId > 0) {
+        loadPreCadastroPreview(cfg.pedidoId);
     }
 }
 
 function initPreCadastroProdutosLista() {
+    $('.pre-cadastro-lista-produtos').on('show.bs.collapse', function () {
+        const $painel = $(this);
+        if ($painel.data('carregado') || $painel.data('carregando')) {
+            return;
+        }
+
+        const $grade = $painel.find('.pre-cadastro-lista-grade');
+        $painel.data('carregando', true);
+        $grade.text('Carregando produtos…');
+        $.getJSON(window.preCadastroProdutosListaConfig.api, {
+            action: 'list_products',
+            id: $painel.data('id')
+        }).done(function (response) {
+            $grade.html(renderPreCadastroListaProdutos(response.products));
+            $painel.data('carregado', true);
+        }).fail(function () {
+            $grade.text('Não foi possível carregar os produtos. Feche e abra o pré-cadastro para tentar novamente.');
+        }).always(function () {
+            $painel.data('carregando', false);
+        });
+    });
+
     $('.btn-pre-cadastro-consolidar').on('click', function () {
         const $button = $(this);
         const id = Number($button.data('id') || 0);
@@ -1364,10 +1398,28 @@ function initPreCadastroProdutosLista() {
     });
 }
 
-function preparePreCadastroEditToolbar() {
-    $('#pre-cadastro-pedido').closest('.col-12').addClass('d-none');
-    $('#btn-pre-cadastro-preview').addClass('d-none');
-    $('#btn-pre-cadastro-save').text('Salvar alterações').closest('section').removeClass('d-none');
+function renderPreCadastroListaProdutos(products) {
+    if (!products.length) {
+        return '<p class="text-muted mb-0">Nenhum produto neste pré-cadastro.</p>';
+    }
+
+    const rows = products.map(function (product) {
+        return '<tr>' +
+            '<td data-label="Produto">' + escapeHtml(product.descricao || '—') + '</td>' +
+            '<td data-label="Referência">' + escapeHtml(product.referencia || '—') + '</td>' +
+            '<td data-label="Tamanho">' + escapeHtml(product.tamanho || '—') + '</td>' +
+            '<td data-label="Cor">' + escapeHtml(product.cor || '—') + '</td>' +
+            '<td data-label="Qtde" class="text-end">' + Number(product.qtde || 0).toLocaleString('pt-BR') + '</td>' +
+            '<td data-label="Compra" class="text-end">R$ ' + formatMoneyBr(product.preco_compra) + '</td>' +
+            '<td data-label="Atacado" class="text-end">R$ ' + formatMoneyBr(product.preco_atacado) + '</td>' +
+            '<td data-label="Varejo" class="text-end">R$ ' + formatMoneyBr(product.preco_varejo) + '</td>' +
+            '</tr>';
+    });
+
+    return '<div class="table-responsive"><table class="table table-custom align-middle mb-0" aria-label="Produtos do pré-cadastro">' +
+        '<thead><tr><th>Produto</th><th>Referência</th><th>Tamanho</th><th>Cor</th>' +
+        '<th class="text-end">Qtde</th><th class="text-end">Compra</th><th class="text-end">Atacado</th><th class="text-end">Varejo</th>' +
+        '</tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
 }
 
 function loadPreCadastroEdit(id) {
@@ -1403,38 +1455,17 @@ function setPreCadastroReadOnly() {
     });
 }
 
-function loadPreCadastroPreview() {
-    const selected = $('#pre-cadastro-pedido').select2('data')[0] || null;
-    if (!selected || !selected.id) {
-        appAlert('Selecione um pedido de compra.', 'warning');
-        return;
-    }
-    setPreCadastroPreviewLoading(true);
+function loadPreCadastroPreview(pedidoId) {
     $.getJSON(window.preCadastroProdutosConfig.api, {
         action: 'preview',
-        pedido_id: selected.id
+        pedido_id: pedidoId
     }).done(function (response) {
         preCadastroGroups = response.groups || [];
         renderPreCadastroPreview(response);
         $('#btn-pre-cadastro-save').prop('disabled', preCadastroGroups.length === 0);
     }).fail(function (xhr) {
         appAlert(xhr.responseJSON?.message || 'Não foi possível gerar os dados do pré-cadastro.', 'danger');
-    }).always(function () {
-        setPreCadastroPreviewLoading(false);
     });
-}
-
-function setPreCadastroPreviewLoading(loading) {
-    const $button = $('#btn-pre-cadastro-preview');
-    if (!$button.data('original-html')) {
-        $button.data('original-html', $button.html());
-    }
-    $button
-        .prop('disabled', loading)
-        .toggleClass('is-loading', loading)
-        .html(loading
-            ? '<span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>Gerando...'
-            : $button.data('original-html'));
 }
 
 function renderPreCadastroPreview(response) {
@@ -1457,7 +1488,7 @@ function renderPreCadastroPreview(response) {
     initPreCadastroSelects();
     bindPreCadastroFields();
     if (!preCadastroIsEditMode()) {
-        focusFirstPreCadastroR3();
+        focusFirstPreCadastroItem();
     }
 }
 
@@ -1547,6 +1578,8 @@ function renderPreCadastroItem(item, groupIndex, itemIndex) {
         preCadastroSelect(path, 'genero_id', 'Gênero', 'generos', item.genero_id || '', item.genero_id_text || '', 'col-12 col-md-3') +
         preCadastroSelect(path, 'estilo', 'Estilo', 'estilos', item.estilo || '', item.estilo_text || '', 'col-12 col-md-3') +
         preCadastroSimNaoSelect(path, 'agrupar_cores_duplicadas', 'Somar tamanho/cor duplicado', item.agrupar_cores_duplicadas ?? 'S', 'col-12 col-md-3') +
+        preCadastroSimNaoSelect(path, 'preco_cheio', 'Preço cheio', item.preco_cheio || 'N', 'col-12 col-md-3') +
+        preCadastroSimNaoSelect(path, 'setor_laranja', 'Setor laranja', item.setor_laranja || 'N', 'col-12 col-md-3') +
         '</div>' +
         '</div>' +
         '<div class="tab-pane fade" id="' + tributosTabId + '" role="tabpanel" aria-labelledby="' + tributosTabId + '-tab">' +
@@ -1639,11 +1672,6 @@ function renderPreCadastroTamanhos(item, groupIndex, itemIndex) {
 
 function renderPreCadastroTamanho(tamanho, item, groupIndex, itemIndex, tamanhoIndex) {
     const collapseId = 'pre-cadastro-tamanho-' + groupIndex + '-' + itemIndex + '-' + tamanhoIndex;
-    const path = 'data-group-index="' + groupIndex + '" data-item-index="' + itemIndex + '"';
-    const productIndexes = tamanho.products.map(function (row) {
-        return row.productIndex;
-    }).join(',');
-    const tamanhoAttrs = ' data-size-product-indexes="' + escapeAttr(productIndexes) + '"';
     const totalQtde = tamanho.products.reduce(function (sum, row) {
         return sum + Number(row.product.qtde || 0);
     }, 0);
@@ -1665,10 +1693,6 @@ function renderPreCadastroTamanho(tamanho, item, groupIndex, itemIndex, tamanhoI
         '</h2>' +
         '<div id="' + collapseId + '" class="accordion-collapse collapse' + show + '" data-bs-parent="#pre-cadastro-tamanhos-' + groupIndex + '-' + itemIndex + '">' +
         '<div class="accordion-body">' +
-        '<div class="row g-3 mb-3">' +
-        preCadastroSimNaoSelect(path, 'setor_laranja', 'Setor laranja', item.setor_laranja || 'N', 'col-12 col-md-2', tamanhoAttrs) +
-        preCadastroSimNaoSelect(path, 'preco_cheio', 'Preço cheio', item.preco_cheio || 'N', 'col-12 col-md-2', tamanhoAttrs) +
-        '</div>' +
         '<div class="table-responsive">' +
         '<table class="table table-custom align-middle mb-0"><thead><tr><th>Cor origem</th><th>Cor</th><th>Setor laranja</th><th>Preço cheio</th><th>Referência</th><th class="text-end">Qtde</th><th class="text-end">Varejo</th><th class="text-end">Atacado</th><th class="text-end">Compra</th></tr></thead>' +
         '<tbody>' + tamanho.products.map(function (row) {
@@ -1809,7 +1833,7 @@ function bindPreCadastroFields() {
             if (event.target !== this) {
                 return;
             }
-            focusPreCadastroR3($(this));
+            focusPreCadastroItem($(this));
         });
     $('.pre-cadastro-toggle-input')
         .off('change.preCadastroToggle')
@@ -1829,21 +1853,23 @@ function bindPreCadastroFields() {
     recalcPreCadastroReferences();
 }
 
-function focusFirstPreCadastroR3() {
+function focusFirstPreCadastroItem() {
     const $opened = $('.pre-cadastro-item-collapse.show').first();
     if ($opened.length) {
         window.setTimeout(function () {
-            focusPreCadastroR3($opened);
+            focusPreCadastroItem($opened);
         }, 80);
     }
 }
 
-function focusPreCadastroR3($scope) {
-    const $r3 = $scope.find('.pre-cadastro-r3-input').first();
-    if (!$r3.length) {
-        return;
-    }
+function focusPreCadastroItem($scope) {
     window.setTimeout(function () {
+        const $categoria = $scope.find('select[data-field="r2"]:enabled').first();
+        if ($categoria.length && !String($categoria.val() || '').trim()) {
+            $categoria.next('.select2-container').find('.select2-selection:visible').trigger('focus');
+            return;
+        }
+        const $r3 = $scope.find('.pre-cadastro-r3-input:enabled:visible').first();
         $r3.trigger('focus').trigger('select');
     }, 120);
 }
@@ -1905,7 +1931,7 @@ function updatePreCadastroField($field, event) {
         if (field === 'grupo_categoria' && changedByUser) {
             resetPreCadastroCategoriaDependents($field, item);
         }
-        if (field === 'setor_laranja' || field === 'preco_cheio') {
+        if (event.type !== 'sync' && (field === 'setor_laranja' || field === 'preco_cheio')) {
             const sizeProductIndexes = String($field.attr('data-size-product-indexes') || '').split(',').filter(Boolean);
             if (sizeProductIndexes.length) {
                 sizeProductIndexes.forEach(function (productIndex) {
@@ -2040,11 +2066,11 @@ function mergePreCadastroProdutoDuplicado(target, product) {
     target.valor_total_produto = (Number(target.qtde) || 0) * (Number(target.preco_compra) || 0);
 }
 
-function consolidatePreCadastroDuplicateProducts() {
-    preCadastroGroups.forEach(function (group) {
-        (group.items || []).forEach(function (item) {
+function consolidatePreCadastroDuplicateProducts(groups) {
+    return groups.map(function (group) {
+        const items = (group.items || []).map(function (item) {
             if (!preCadastroItemAgrupaDuplicados(item) || !Array.isArray(item.products)) {
-                return;
+                return item;
             }
             const aggregated = {};
             const order = [];
@@ -2064,10 +2090,12 @@ function consolidatePreCadastroDuplicateProducts() {
                 }
                 mergePreCadastroProdutoDuplicado(aggregated[key], product);
             });
-            item.products = order.map(function (key) {
+            const products = order.map(function (key) {
                 return aggregated[key];
             });
+            return { ...item, products };
         });
+        return { ...group, items };
     });
 }
 
@@ -2080,7 +2108,6 @@ function savePreCadastroProdutos() {
 
     syncPreCadastroFields();
     recalcPreCadastroReferences();
-    consolidatePreCadastroDuplicateProducts();
     const missing = preCadastroMissingFields();
     if (missing.length) {
         appOkAlert('Preencha os campos obrigatórios antes de gravar:\n' + missing.slice(0, 10).join('\n'), appAlertTitle('warning'));
@@ -2091,18 +2118,23 @@ function savePreCadastroProdutos() {
     const action = preCadastroId > 0 ? 'update' : 'save';
     $.post(window.preCadastroProdutosConfig.api + '?action=' + action, {
         id: preCadastroId,
-        groups_json: JSON.stringify(preCadastroGroups)
+        groups_json: JSON.stringify(consolidatePreCadastroDuplicateProducts(preCadastroGroups))
     }, function (response) {
         const created = response.created || {};
+        const voltarAoGrid = preCadastroId <= 0 ? function () {
+            window.location.replace('pre_cadastro_produtos_form.php');
+        } : undefined;
         appOkAlert((response.message || 'Pré-cadastro gravado.') +
             '\nCabeçalhos: ' + (created.pre_cadastro_ids || []).join(', ') +
             '\nItens: ' + (created.items || 0) +
-            '\nProdutos: ' + (created.products || 0), 'Pré Cadastro Produtos');
+            '\nProdutos: ' + (created.products || 0), 'Pré Cadastro Produtos', voltarAoGrid);
+        if (preCadastroId > 0) {
+            $('#btn-pre-cadastro-save').prop('disabled', false);
+        }
     }, 'json').fail(function (xhr) {
         const errors = xhr.responseJSON?.errors || [];
         appOkAlert((xhr.responseJSON?.message || 'Não foi possível gravar o pré-cadastro.') +
             (errors.length ? '\n' + errors.slice(0, 12).join('\n') : ''), appAlertTitle('danger'));
-    }).always(function () {
         $('#btn-pre-cadastro-save').prop('disabled', false);
     });
 }
@@ -2118,7 +2150,7 @@ function preCadastroMissingFields() {
     preCadastroGroups.forEach(function (group, groupIndex) {
         (group.items || []).forEach(function (item, itemIndex) {
             const label = 'Grupo ' + (groupIndex + 1) + ', item ' + (itemIndex + 1);
-            ['r2', 'r3', 'descricao', 'Unidade', 'cfop', 'cfop_propria', 'cst_icms', 'cst_pis', 'cst_cofins', 'cst_ipi'].forEach(function (field) {
+            ['r2', 'r3', 'descricao', 'Unidade', 'cfop', 'cst_icms', 'cst_pis', 'cst_cofins', 'cst_ipi'].forEach(function (field) {
                 if (!String(item[field] || '').trim()) {
                     missing.push(label + ': ' + field);
                 }
@@ -2181,7 +2213,7 @@ function initCpComprasForm() {
 
     initCpCompraHeaderMoney($form);
 
-    $('#btn-add-cp-item').on('click', function () {
+    $form.find('.js-add-cp-item').on('click', function () {
         if (!$form.find('[name="Fornecedor_id"]').val()) {
             appAlert('Informe o fornecedor antes de adicionar itens.', 'warning');
             return;
@@ -2359,11 +2391,14 @@ function salvarCpCompraForm($form, done) {
         return;
     }
     syncCpCompraItensFromDom();
-    normalizeCpCompraZeroQuantities();
+    const inativouItemSemQuantidade = normalizeCpCompraStatuses();
     cpCompraItens.forEach(function (item, itemIndex) {
         recalcCpCompraItem(item);
         updateCpCompraNestedDisplays(itemIndex);
     });
+    if (inativouItemSemQuantidade) {
+        renderCpCompraItens();
+    }
     $form.find('[name="ValorTotalPedido"]').val(formatMoneyInput(sumCpCompraTotal()));
     updateCpCompraResumoPedido();
     cpCompraMarcarPropostaPendenteSeNecessario($form);
@@ -2512,6 +2547,10 @@ function executarCpCompraWorkflow($form, action, confirmMessage, extraData) {
     const executar = function () {
         const data = Object.assign({ id: id }, extraData || {});
         if (['enviar_proposta', 'aprovar'].includes(action)) {
+            if (roundCpMoney(sumCpCompraTotal()) === 0) {
+                appAlert($('#cp-total-zerado-aviso').text().trim(), 'warning');
+                return;
+            }
             const localDateTime = cpCompraBrowserLocalDateTime();
             data.data_pedido = localDateTime.date;
             data.data_hora_envio_fornecedor = localDateTime.dateTime;
@@ -2589,7 +2628,7 @@ function applyCpCompraReadonly($form) {
     $form.find('input, select, textarea, button[type="submit"]').prop('disabled', true);
     $form.find('[name="ID"], [name="ValorTotalPedido"]').prop('disabled', false).prop('readonly', true);
     $form.find('.js-cp-compra-select').prop('disabled', true).trigger('change.select2');
-    $('#btn-add-cp-item').prop('disabled', true);
+    $form.find('.js-add-cp-item').prop('disabled', true);
     appAlert('Pedido disponível apenas para visualização conforme status/localização atual.', 'warning');
 }
 
@@ -2605,12 +2644,14 @@ function updateCpCompraWorkflowButtons(row) {
     const podeAprovarAguardandoFoto = (status === 'Aprovado aguardando foto' || status === 'Aprovado Aguardando Foto Fornecedor') && temFotosFornecedor;
     const podeEnviarFornecedorAguardandoFoto = Boolean(pedidoId) &&
         cpCompraPodeEnviarFornecedorAguardandoFoto(localizacao, row.status_id || cpCompraStatusIdAtual, status);
-    $('#btn-cp-enviar-proposta').toggleClass('d-none', !pedidoId || localizacao !== 'KidStok' || isClosed);
-    $('#btn-cp-enviar-fornecedor').toggleClass('d-none', !podeEnviarFornecedorAguardandoFoto);
-    $('#btn-cp-aprovar').toggleClass(
-        'd-none',
-        !pedidoId || !publicado || temAlteracaoParaFornecedor || cpLocalizacaoEhFornecedor(localizacao) || (isClosed && !podeAprovarAguardandoFoto)
-    );
+    const podeEnviarProposta = Boolean(pedidoId) && localizacao === 'KidStok' && !isClosed;
+    const podeAprovar = Boolean(pedidoId) && publicado && !temAlteracaoParaFornecedor &&
+        !cpLocalizacaoEhFornecedor(localizacao) && (!isClosed || podeAprovarAguardandoFoto);
+    const totalZerado = roundCpMoney(sumCpCompraTotal()) === 0;
+    $('#btn-cp-enviar-proposta').toggleClass('d-none', totalZerado || !podeEnviarProposta);
+    $('#btn-cp-enviar-fornecedor').toggleClass('d-none', totalZerado || !podeEnviarFornecedorAguardandoFoto);
+    $('#btn-cp-aprovar').toggleClass('d-none', totalZerado || !podeAprovar);
+    $('#cp-total-zerado-aviso').toggleClass('d-none', !(totalZerado && (podeEnviarProposta || podeEnviarFornecedorAguardandoFoto || podeAprovar)));
     $('#btn-cp-recusar').toggleClass(
         'd-none',
         !pedidoId || !publicado || temAlteracaoParaFornecedor || cpLocalizacaoEhFornecedor(localizacao) || isClosed
@@ -2683,7 +2724,7 @@ function cpCompraTemAlteracaoParaFornecedor() {
 }
 
 function cpCompraMarcarPropostaPendenteSeNecessario($form) {
-    if (!cpCompraTemAlteracaoParaFornecedor()) {
+    if (roundCpMoney(sumCpCompraTotal()) !== 0 && !cpCompraTemAlteracaoParaFornecedor()) {
         return;
     }
     $form.find('[name="Publicado"]').val('0');
@@ -3307,8 +3348,8 @@ function renderCpCompraBulkToolbar(itemIndex, item) {
             '</div>' : '') +
         '</div>' +
         (open ? '<div class="row g-2 mt-2">' +
-            '<div class="col-12 col-md-3"><label class="form-label">Quantidade total</label><input class="form-control cp-bulk-qtde" type="number" min="0" step="1" inputmode="numeric" data-item-index="' + itemIndex + '"></div>' +
-            '<div class="col-12 col-md-3"><label class="form-label">Pre&ccedil;o proposto</label><div class="input-group cp-money-input-group"><span class="input-group-text">R$</span><input class="form-control cp-money-field text-end cp-bulk-preco" type="text" inputmode="numeric" data-item-index="' + itemIndex + '"></div></div>' +
+            '<div class="col-12 col-md-2"><label class="form-label">Quantidade total</label><input class="form-control cp-bulk-qtde" type="number" min="0" step="1" inputmode="numeric" data-item-index="' + itemIndex + '"></div>' +
+            '<div class="col-12 col-md-4"><label class="form-label">Pre&ccedil;o proposto</label><div class="input-group cp-money-input-group"><span class="input-group-text">R$</span><input class="form-control cp-money-field text-end cp-bulk-preco" type="text" inputmode="numeric" data-item-index="' + itemIndex + '"><button class="btn btn-orange btn-sync" type="button" onclick="calcularAplicarCpCompraBulk(' + itemIndex + ')" title="Calcular Franqueado e Loja pelos markups do pedido e aplicar aos destinos selecionados">Calcular e aplicar</button></div></div>' +
             '<div class="col-12 col-md-3"><label class="form-label">Franqueado</label><div class="input-group cp-money-input-group"><span class="input-group-text">R$</span><input class="form-control cp-money-field text-end cp-bulk-franqueado" type="text" inputmode="numeric" data-item-index="' + itemIndex + '"></div></div>' +
             '<div class="col-12 col-md-3"><label class="form-label">Loja</label><div class="input-group cp-money-input-group"><span class="input-group-text">R$</span><input class="form-control cp-money-field text-end cp-bulk-loja" type="text" inputmode="numeric" data-item-index="' + itemIndex + '"></div></div>' +
             '</div>' : '') +
@@ -3409,7 +3450,7 @@ function renderCpCompraCores(itemIndex, tamanhoIndex, cores, tamanhoInativo) {
             '<td data-label="Loja">' + cpCompraCorInput(itemIndex, tamanhoIndex, corIndex, 'preco_loja', 'Loja', cor.preco_loja, '', 'money', readonlyCor) + '</td>' +
             '<td data-label="Total da cor" class="text-end"><span class="fw-bold text-success cp-cor-summary-total">R$ ' + escapeHtml(formatMoneyBr(cor.valor_total_produto || 0)) + '</span></td>' +
             '<td data-label="Ações" class="text-end"><div class="d-flex gap-2 justify-content-end cp-compra-cor-actions">' +
-            cpCompraCorStatusGrid(itemIndex, tamanhoIndex, corIndex, cor.Sts, tamanhoInativo) +
+            cpCompraCorStatusGrid(itemIndex, tamanhoIndex, corIndex, cor.Sts) +
             '<button class="btn btn-sm btn-outline-secondary btn-price-log btn-icon-only" type="button" title="Visualizar alteracao de precos" aria-label="Visualizar alteracao de precos" onclick="openCpCompraCorLog(' + itemIndex + ', ' + tamanhoIndex + ', ' + corIndex + ')"></button>' +
             ((cpCompraReadonly || tamanhoInativo) ? '' : '<button class="btn btn-sm btn-outline-danger btn-delete btn-icon-only" type="button" title="Excluir cor" aria-label="Excluir cor" onclick="removeCpCompraCor(' + itemIndex + ', ' + tamanhoIndex + ', ' + corIndex + ')"></button>') +
             '</div></td></tr>';
@@ -3455,8 +3496,8 @@ function cpCompraCorStatus(itemIndex, tamanhoIndex, corIndex, value, colClass, r
         '</div>';
 }
 
-function cpCompraCorStatusGrid(itemIndex, tamanhoIndex, corIndex, value, readonly) {
-    const disabled = (readonly || cpCompraReadonly) ? ' disabled' : '';
+function cpCompraCorStatusGrid(itemIndex, tamanhoIndex, corIndex, value) {
+    const disabled = cpCompraReadonly ? ' disabled' : '';
     return cpCompraStatusToggleHtml('cp-compra-cor-field', cpNestedDataAttrs(itemIndex, tamanhoIndex, corIndex, 'Sts'), value, disabled, 'toggleCpCompraNestedStatus(this)');
 }
 
@@ -3758,7 +3799,7 @@ function updateCpCompraNestedField($field) {
     if (!tamanho) {
         return;
     }
-    if (String(tamanho.Sts) === '0' && !(corIndexRaw === undefined && name === 'Sts')) {
+    if (String(tamanho.Sts) === '0' && name !== 'Sts') {
         return;
     }
     if (corIndexRaw === undefined) {
@@ -3782,6 +3823,12 @@ function updateCpCompraNestedField($field) {
         if (!cor) {
             return;
         }
+        if (name === 'Sts' && $field.val() === '1' && String(item.Sts) === '0') {
+            (item.tamanhos || []).forEach(function (outroTamanho) {
+                cascadeCpCompraTamanhoStatus(outroTamanho, 0);
+            });
+            item.Sts = 1;
+        }
         cor[name] = normalizeCpCompraValue(name, $field.val());
         if (name === 'Qtde') {
             cor._qtde_manual = true;
@@ -3794,9 +3841,6 @@ function updateCpCompraNestedField($field) {
         }
         if (name === 'Sts') {
             updateCpCompraTamanhoStatusFromCores(tamanho);
-            const $tamanhoStatus = $('.cp-compra-tamanho-field[data-item-index="' + itemIndex + '"][data-size-index="' + tamanhoIndex + '"][data-field="Sts"]');
-            $tamanhoStatus.val(String(tamanho.Sts));
-            updateCpCompraStatusToggleVisual($tamanhoStatus.closest('.cp-status-toggle'), tamanho.Sts);
             cpCompraItensOpen[itemIndex] = true;
             tamanho._aberto = true;
             recalcCpCompraItem(item);
@@ -5115,6 +5159,35 @@ function selecionarTodosCpCompraBulk(itemIndex) {
     renderCpCompraItens();
 }
 
+function calcularAplicarCpCompraBulk(itemIndex) {
+    const item = cpCompraItens[itemIndex];
+    if (!item || cpCompraReadonly) {
+        return;
+    }
+    const $item = $('.cp-compra-item[data-item-index="' + itemIndex + '"]');
+    const $preco = $item.find('.cp-bulk-preco');
+    const preco = roundCpMoney(parseMoneyInput($preco.val()));
+    if (!Number.isFinite(preco) || preco <= 0) {
+        appAlert('Informe um preço proposto maior que zero para calcular.', 'warning');
+        $preco.trigger('focus');
+        return;
+    }
+    const markups = cpCompraHeaderMarkups();
+    if (!Number.isFinite(markups.total) || !Number.isFinite(markups.franquia) || markups.total <= 0 || markups.franquia <= 0) {
+        appAlert('Informe Markup Franquia e Markup Total maiores que zero para calcular.', 'warning');
+        return;
+    }
+    if (!(item.tamanhos || []).some(function (tamanho) { return tamanho._bulk_selected === true; })) {
+        appAlert('Selecione ao menos um tamanho de destino.', 'warning');
+        return;
+    }
+    const precos = { preco_proposta: preco };
+    applyCpCompraDetailMarkups(precos, markups, true);
+    $item.find('.cp-bulk-franqueado').val(formatMoneyInput(precos.preco_franqueado));
+    $item.find('.cp-bulk-loja').val(formatMoneyInput(precos.preco_loja));
+    aplicarCpCompraBulk(itemIndex);
+}
+
 function aplicarCpCompraBulk(itemIndex) {
     syncCpCompraItensFromDom();
     const item = cpCompraItens[itemIndex] || null;
@@ -5575,20 +5648,25 @@ function formatMoneyInput(value) {
     });
 }
 
-function normalizeCpCompraZeroQuantities() {
+function normalizeCpCompraStatuses() {
+    let inativouItemSemQuantidade = false;
     cpCompraItens.forEach(function (item) {
-        const itemAtivo = String(item.Sts) !== '0';
-        let tamanhosAtivos = 0;
+        const estavaAtivo = String(item.Sts) !== '0';
+        const itemAtivo = estavaAtivo && (item.tamanhos || []).some(function (tamanho) {
+            return String(tamanho.Sts) !== '0' && (tamanho.cores || []).some(function (cor) {
+                return String(cor.Sts) !== '0' && parseInt(Number(cor.Qtde || 0), 10) > 0;
+            });
+        });
+        inativouItemSemQuantidade = inativouItemSemQuantidade || (estavaAtivo && !itemAtivo);
 
         (item.tamanhos || []).forEach(function (tamanho) {
-            const qtdeTotalTamanho = Math.max(0, parseInt(Number(tamanho.qtde_total || 0), 10) || 0);
-            const tamanhoAtivo = itemAtivo && String(tamanho.Sts) !== '0' && qtdeTotalTamanho > 0;
+            const tamanhoAtivo = itemAtivo && String(tamanho.Sts) !== '0';
             let coresAtivas = 0;
 
             (tamanho.cores || []).forEach(function (cor) {
                 const corAtiva = tamanhoAtivo && String(cor.Sts) !== '0';
                 const qtde = Math.max(0, parseInt(Number(cor.Qtde || 0), 10) || 0);
-                if (!corAtiva || qtde <= 0) {
+                if (!corAtiva) {
                     cor.Sts = 0;
                     cor.Qtde = 0;
                     cor.valor_total_produto = 0;
@@ -5609,11 +5687,10 @@ function normalizeCpCompraZeroQuantities() {
             } else {
                 tamanho.Sts = 1;
                 tamanho.Itens = coresAtivas;
-                tamanhosAtivos += 1;
             }
         });
 
-        if (!itemAtivo || tamanhosAtivos === 0) {
+        if (!itemAtivo) {
             item.Sts = 0;
             item.total_qtde = 0;
             item.total_produto = 0;
@@ -5621,6 +5698,7 @@ function normalizeCpCompraZeroQuantities() {
             item.Sts = 1;
         }
     });
+    return inativouItemSemQuantidade;
 }
 
 function validarCpCompraForm($form) {
@@ -5665,7 +5743,6 @@ function validarCpCompraForm($form) {
         if (!(item.tamanhos || []).length) {
             return 'Informe ao menos um tamanho para a referência ' + referencia + '.';
         }
-        let tamanhosAtivos = 0;
         const tamanhosUsados = {};
         for (let tamanhoIndex = 0; tamanhoIndex < item.tamanhos.length; tamanhoIndex++) {
             const tamanho = item.tamanhos[tamanhoIndex];
@@ -5681,16 +5758,11 @@ function validarCpCompraForm($form) {
                 return 'O tamanho ' + nomeTamanho + ' está duplicado na referência ' + referencia + '.';
             }
             tamanhosUsados[nomeTamanho] = true;
-            tamanhosAtivos += 1;
             const coresAtivas = (tamanho.cores || []).filter(function (cor) {
                 return String(cor.Sts) !== '0';
             });
             if (!coresAtivas.length) {
                 return 'Item ' + referencia + ', tamanho ' + nomeTamanho + ': informe ao menos uma cor ativa.';
-            }
-            const qtdeTotalTamanho = Math.max(0, parseInt(Number(tamanho.qtde_total || 0), 10) || 0);
-            if (qtdeTotalTamanho <= 0) {
-                return 'Item ' + referencia + ', tamanho ' + nomeTamanho + ': informe a quantidade total no rateio.';
             }
             const coresUsadas = {};
             for (let corIndex = 0; corIndex < coresAtivas.length; corIndex++) {

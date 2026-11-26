@@ -291,23 +291,10 @@ final class ProdutosWorkflow
         $count = 0;
         foreach ($grades as $grade) {
             $old = $this->query('SELECT * FROM produtos WHERE Distribuidora = ?' . $this->lock(), [$grade['Distribuidora']])->fetch();
-            $values = array_intersect_key($grade, $this->schemas['produtos']['fields']);
-            unset($values['Codigo']);
             if (!$old) {
-                $max = $this->query('SELECT MAX(Codigo) FROM produtos')->fetchColumn();
-                $code = str_pad((string) ((int) ($max ?: 115000) + 1), 8, '0', STR_PAD_LEFT);
-                if (strlen($code) !== 8) {
-                    throw new InvalidArgumentException('Faixa de códigos de produtos esgotada.');
-                }
-                $values['Codigo'] = $code;
-                $values['GTIN'] = str_pad($code, 14, '0', STR_PAD_LEFT);
-                $values['Fashion'] = 'N';
-                if ($grade['CodigoAlternativo'] !== '') {
-                    $values['Status'] = 'Inativo';
-                }
-                $this->write('produtos', $values, 'Codigo');
-                $this->query('INSERT INTO produtos_barras (Codigo, CodigoBarra) VALUES (?, ?)', [$code, $grade['CodigoAlternativo'] ?: $code]);
+                $this->insertProductFromGrade($grade);
             } else {
+                $values = array_intersect_key($grade, $this->schemas['produtos']['fields']);
                 $code = $old['Codigo'];
                 // O legado mantém o GTIN do produto consolidado nas atualizações.
                 unset($values['GTIN']);
@@ -318,14 +305,34 @@ final class ProdutosWorkflow
                     $this->query("UPDATE produtos SET Status = 'Inativo' WHERE Distribuidora = ?", [$grade['CodigoAlternativo']]);
                     $this->query("UPDATE produtos_cab_grade SET Status = 'Inativo' WHERE Distribuidora = ?", [$grade['CodigoAlternativo']]);
                 }
+                $this->priceLog($code, $grade['Distribuidora'], $old, array_replace($old, $values));
             }
-            $this->priceLog($code, $grade['Distribuidora'], $old ?: [], array_replace($old ?: [], $values));
             $this->query("UPDATE produtos_cab_grade SET Consolidado = 'S' WHERE Distribuidora = ?", [$grade['Distribuidora']]);
             $count++;
         }
         $this->query("UPDATE produtos_cab SET Consolidado = 'S' WHERE Referencia = ? AND NOT EXISTS
             (SELECT 1 FROM produtos_cab_grade WHERE Referencia = ? AND Consolidado = 'N')", [$id, $id]);
         return ['processed' => $count];
+    }
+
+    // O chamador mantém a transação e o bloqueio compartilhado da numeração.
+    public function insertProductFromGrade(array $grade): void
+    {
+        $max = $this->query('SELECT MAX(Codigo) FROM produtos')->fetchColumn();
+        $code = str_pad((string) ((int) ($max ?: 115000) + 1), 8, '0', STR_PAD_LEFT);
+        if (strlen($code) !== 8) {
+            throw new InvalidArgumentException('Faixa de códigos de produtos esgotada.');
+        }
+        $values = array_intersect_key($grade, $this->schemas['produtos']['fields']);
+        $values['Codigo'] = $code;
+        $values['GTIN'] = str_pad($code, 14, '0', STR_PAD_LEFT);
+        $values['Fashion'] = 'N';
+        if ($grade['CodigoAlternativo'] !== '') {
+            $values['Status'] = 'Inativo';
+        }
+        $this->write('produtos', $values, 'Codigo');
+        $this->query('INSERT INTO produtos_barras (Codigo, CodigoBarra) VALUES (?, ?)', [$code, $grade['CodigoAlternativo'] ?: $code]);
+        $this->priceLog($code, $grade['Distribuidora'], [], $values);
     }
 
     public function saveBatch(array $input, ?string $id): array

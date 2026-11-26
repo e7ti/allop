@@ -74,10 +74,13 @@ $id = (int) ($_GET['id'] ?? 0);
                 <strong>Itens do pedido</strong>
                 <span>Abra um tamanho para editar quantidades, preços e cores.</span>
             </div>
-            <button class="btn btn-orange btn-new" id="btn-add-cp-item" type="button">Adicionar item</button>
+            <button class="btn btn-orange btn-new js-add-cp-item" id="btn-add-cp-item" type="button">Adicionar item</button>
         </div>
         <div class="card-body">
             <div class="accordion cp-compras-itens-accordion" id="cp-compras-itens"></div>
+        </div>
+        <div class="card-footer bg-white d-flex justify-content-end">
+            <button class="btn btn-orange btn-new js-add-cp-item" id="btn-add-cp-item-bottom" type="button">Adicionar item</button>
         </div>
     </section>
 
@@ -109,11 +112,12 @@ $id = (int) ($_GET['id'] ?? 0);
                 <strong id="cp-resumo-total">R$ 0,00</strong>
             </div>
             <button class="btn btn-orange btn-save btn-save-main w-100" type="submit">Salvar altera&ccedil;&otilde;es</button>
+            <div class="alert alert-warning small mt-2 mb-0 d-none" id="cp-total-zerado-aviso" role="status">O total do pedido deve ser diferente de R$ 0,00 para aprovar, enviar proposta ou publicar.</div>
             <div class="cp-pedido-resumo-actions">
                 <?php if ($id > 0): ?>
                     <a class="btn btn-outline-secondary btn-print" href="../../api/compras/cp_compras_pdf.php?id=<?= $id ?>" target="_blank" rel="noopener">Imprimir PDF</a>
                 <?php endif; ?>
-                <button class="btn btn-outline-secondary btn-send-proposal" id="btn-cp-enviar-proposta" type="button">Enviar Proposta</button>
+                <button class="btn btn-outline-secondary btn-send-proposal d-none" id="btn-cp-enviar-proposta" type="button">Enviar Proposta</button>
                 <button class="btn btn-outline-secondary btn-send-proposal d-none" id="btn-cp-enviar-fornecedor" type="button">Enviar Fornecedor</button>
                 <button class="btn btn-outline-success btn-approve d-none" id="btn-cp-aprovar" type="button">Aprovar</button>
                 <button class="btn btn-outline-danger btn-reject d-none" id="btn-cp-recusar" type="button">Recusar</button>

@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url';
 
 const repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'allop-pre-cadastro-test-'));
-for (const name of ['config/app.php', 'includes/auth.php', 'includes/layout.php', 'mod/compras/pre_cadastro_produtos_form.php']) {
+for (const name of ['config/app.php', 'includes/auth.php', 'includes/layout.php',
+    'mod/compras/pre_cadastro_produtos_form.php', 'mod/compras/pre_cadastro_produtos_lista.php']) {
     const target = path.join(fixture, name);
     await fs.mkdir(path.dirname(target), { recursive: true });
     await fs.copyFile(path.join(repo, name), target);
@@ -20,7 +21,26 @@ await fs.mkdir(path.join(fixture, 'api/compras'), { recursive: true });
 await fs.mkdir(path.join(fixture, 'api/seguranca'), { recursive: true });
 await fs.writeFile(path.join(fixture, 'config/database.php'), `<?php
 require_once __DIR__ . '/app.php';
-function db() { throw new RuntimeException('Banco proibido na fixture.'); }
+class FixturePDO extends PDO {
+    public function prepare(string $query, array $options=[]): PDOStatement|false {
+        if (str_contains($query, 'INFORMATION_SCHEMA.COLUMNS')) {
+            $query = 'SELECT COUNT(*) FROM pragma_table_info(:table) WHERE name = :column';
+        }
+        return parent::prepare($query, $options);
+    }
+}
+function db() {
+    $pdo = new FixturePDO('sqlite::memory:', null, null, [PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
+    $pdo->exec("CREATE TABLE pre_cadastro(id, cp_compras_id, data_entrega, Categoria, Itens, QtdeItens, Tamanhos, Cores,
+        valor_total, fornecedor_id, consolidado, compra, cd_id, empresa_id);
+        INSERT INTO pre_cadastro VALUES (1, 123, NULL, 'BB', 1, 3, 1, 2, 30, 'AA', 0, 0, 1, 1),
+            (2, 124, NULL, 'BB', 0, 0, 0, 0, 0, 'AA', 1, 0, 1, 1);
+        CREATE TABLE empresas_cd(Codigo, NomeCD);
+        CREATE TABLE empresas(Codigo, Fantasia, Nome);
+        CREATE TABLE produtos_fornecedor(Codigo, NomeFornecedor);
+        CREATE TABLE produtos_categorias(Codigo, TipoProduto);");
+    return $pdo;
+}
 function db_fotos() { throw new RuntimeException('Banco de fotos proibido na fixture.'); }
 `);
 await fs.writeFile(path.join(fixture, 'includes/permissions.php'), "<?php require_once __DIR__ . '/auth.php'; function menu_items(): array { return []; }");
@@ -43,8 +63,43 @@ const payload = { success: true, pedido: { id: 123, cd: 'CD Teste', empresa: 'Em
 await fs.writeFile(path.join(fixture, 'payload.json'), JSON.stringify(payload));
 await fs.writeFile(path.join(fixture, 'api/compras/pre_cadastro_produtos.php'), `<?php
 header('Content-Type: application/json');
-if (($_GET['action'] ?? '') === 'get') { readfile(__DIR__.'/../../payload.json'); }
-else { echo '{"success":true,"results":[]}'; }
+$action = $_GET['action'] ?? '';
+if ($action === 'preview' && ($_GET['pedido_id'] ?? '') === '124') {
+    $payload = json_decode(file_get_contents(__DIR__.'/../../payload.json'), true);
+    $payload['groups'][0]['items'][0]['r2'] = '';
+    $payload['groups'][0]['items'][1]['r2'] = '';
+    echo json_encode($payload);
+} elseif ($action === 'get' || $action === 'preview') {
+    readfile(__DIR__.'/../../payload.json');
+} elseif ($action === 'list_products') {
+    $id = (int) ($_GET['id'] ?? 0);
+    $log = __DIR__.'/../../list-requests.log';
+    $firstFailure = $id === 2 && (!is_file($log) || !in_array('2', file($log, FILE_IGNORE_NEW_LINES)));
+    file_put_contents($log, $id . PHP_EOL, FILE_APPEND);
+    if ($firstFailure) {
+        http_response_code(500);
+        echo '{"success":false}';
+    } else {
+        $products = $id === 1 ? [
+            ['descricao'=>'Blusa <3', 'referencia'=>'AABB00000401', 'tamanho'=>'P', 'cor'=>'Azul',
+             'qtde'=>2, 'preco_compra'=>10, 'preco_atacado'=>20, 'preco_varejo'=>40],
+            ['descricao'=>'Blusa <3', 'referencia'=>'AABB00000402', 'tamanho'=>'P', 'cor'=>'Branco',
+             'qtde'=>1, 'preco_compra'=>10, 'preco_atacado'=>20, 'preco_varejo'=>40],
+        ] : [];
+        echo json_encode(['success'=>true, 'products'=>$products]);
+    }
+} elseif ($action === 'save') {
+    $groups = json_decode($_POST['groups_json'], true);
+    file_put_contents(__DIR__.'/../../save-payload.json', $_POST['groups_json']);
+    if (strlen($groups[0]['items'][0]['r3']) !== 4) {
+        http_response_code(422);
+        echo json_encode(['success'=>false, 'message'=>'Corrija as inconsistencias.', 'errors'=>['R3 deve conter exatamente 4 numeros.']]);
+    } else {
+        echo json_encode(['success'=>true, 'message'=>'Pre-cadastro gerado com sucesso.', 'created'=>['pre_cadastro_ids'=>[1], 'items'=>4, 'products'=>5]]);
+    }
+} else {
+    echo '{"success":true,"results":[]}';
+}
 `);
 await fs.writeFile(path.join(fixture, 'api/seguranca/options.php'), '<?php header("Content-Type: application/json"); echo \'{"success":true,"results":[]}\';');
 await fs.writeFile(path.join(fixture, 'api/compras/cp_compras.php'), `<?php
@@ -157,8 +212,103 @@ try {
     assert(await evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), 'Overflow horizontal no celular.');
     const mobile = await command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
     await fs.writeFile(path.join(fixture, 'pre-cadastro-mobile.png'), Buffer.from(mobile.data, 'base64'));
+
+    const formUrl = base + '/mod/compras/pre_cadastro_produtos_form.php';
+    await command('Page.navigate', { url: formUrl + '?pedido_id=123' });
+    await waitFor("document.querySelector('#btn-pre-cadastro-save:enabled') !== null");
+    await evaluate(`(() => {
+        const item = document.querySelector('#pre-cadastro-item-0-0-collapse');
+        item.querySelector('[data-field=descricao]').value = '';
+        item.querySelector('[data-field=descricao_complementar]').value = 'Dados preservados';
+        item.querySelector('[data-field=r3]').value = '12';
+        for (const field of ['preco_cheio', 'setor_laranja']) {
+            item.querySelector('[data-product-index="0"][data-field="' + field + '"]').parentElement.querySelector('input[type=checkbox]').click();
+        }
+        document.querySelector('#btn-pre-cadastro-save').click();
+    })()`);
+    async function closeSaveAlert(message) {
+        await waitFor(`document.querySelector('#app-ok-alert-modal.show .modal-body')?.textContent.includes(${JSON.stringify(message)})`);
+        await waitFor("!bootstrap.Modal.getInstance(document.querySelector('#app-ok-alert-modal'))._isTransitioning");
+        await evaluate("document.querySelector('#app-ok-alert-modal .modal-footer button').click()");
+        await waitFor("!document.querySelector('#app-ok-alert-modal') || document.querySelector('#app-ok-alert-modal').getAttribute('aria-hidden') === 'true'");
+    }
+    async function assertDraftPreserved() {
+        assert.equal(await evaluate('location.href'), formUrl + '?pedido_id=123');
+        assert.equal(await evaluate("document.querySelector('[data-field=descricao_complementar]').value"), 'Dados preservados');
+        assert.deepEqual(await evaluate(`preCadastroGroups[0].items[0].products.map(product =>
+            [product.cor, product.qtde, product.preco_cheio, product.setor_laranja, product.preco_atacado])`),
+            [['01', 2, 'S', 'S', 40], ['01', 2, 'N', 'N', 20]]);
+        assert.deepEqual(await evaluate(`[...document.querySelectorAll('#pre-cadastro-item-0-0-collapse [data-product-index][data-field=preco_cheio]')]
+            .map(control => control.parentElement.querySelector('input[type=checkbox]').checked)`), [true, false]);
+    }
+    const savePayloadPath = path.join(fixture, 'save-payload.json');
+    await closeSaveAlert('Preencha os campos obrigatórios');
+    await assertDraftPreserved();
+    await assert.rejects(fs.access(savePayloadPath), { code: 'ENOENT' });
+
+    await evaluate("document.querySelector('[data-field=descricao]').value = 'Descrição corrigida'; document.querySelector('#btn-pre-cadastro-save').click()");
+    await closeSaveAlert('R3 deve conter exatamente 4 numeros.');
+    await assertDraftPreserved();
+    assert.equal(await evaluate("document.querySelector('[data-field=descricao]').value"), 'Descrição corrigida');
+    const rejectedProducts = JSON.parse(await fs.readFile(savePayloadPath, 'utf8'))[0].items[0].products;
+    assert.deepEqual(rejectedProducts.map(product => product.qtde), [4]);
+
+    await evaluate(`(() => {
+        const item = document.querySelector('#pre-cadastro-item-0-0-collapse');
+        item.querySelector('[data-field=r3]').value = '1234';
+        const color = item.querySelector('[data-product-index="1"][data-field=cor]');
+        color.add(new Option('02 - Branco', '02', true, true));
+        $(color).trigger('change');
+        document.querySelector('#btn-pre-cadastro-save').click();
+    })()`);
+    await closeSaveAlert('Pre-cadastro gerado com sucesso.');
+    await waitFor(`location.href === ${JSON.stringify(formUrl)}`);
+    const savedItem = JSON.parse(await fs.readFile(savePayloadPath, 'utf8'))[0].items[0];
+    assert.equal(savedItem.descricao_complementar, 'Dados preservados');
+    assert.deepEqual(savedItem.products.map(product => [product.cor, product.qtde, product.preco_cheio, product.setor_laranja]),
+        [['01', 2, 'S', 'S'], ['02', 2, 'N', 'N']]);
+
+    await command('Page.navigate', { url: formUrl + '?pedido_id=124' });
+    await waitFor("document.activeElement.matches('#pre-cadastro-item-0-0-collapse [data-field=r2] + .select2-container .select2-selection')");
+    await evaluate("document.querySelector('#pre-cadastro-item-0-1-heading button').click()");
+    await waitFor("document.activeElement.matches('#pre-cadastro-item-0-1-collapse [data-field=r2] + .select2-container .select2-selection')");
+    await evaluate("document.querySelector('#pre-cadastro-item-0-2-heading button').click()");
+    await waitFor("document.activeElement.matches('#pre-cadastro-item-0-2-collapse [data-field=r3]')");
+
+    await command('Page.navigate', { url: base + '/mod/compras/pre_cadastro_produtos_lista.php' });
+    await waitFor("document.readyState === 'complete' && document.querySelectorAll('.pre-cadastro-lista-toggle').length === 2");
+    const listLog = path.join(fixture, 'list-requests.log');
+    await assert.rejects(fs.access(listLog), { code: 'ENOENT' });
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('.pre-cadastro-lista-detalhe')].map(row => getComputedStyle(row).display)"), ['none', 'none']);
+    assert.equal(await evaluate("document.querySelectorAll('.btn-pre-cadastro-consolidar, .btn-generate-purchase').length"), 2);
+
+    async function toggleListProducts(id, open) {
+        const target = '#pre-cadastro-lista-detalhe-' + id;
+        await evaluate(`document.querySelector('${target}-botao').click()`);
+        await waitFor(`document.querySelector('${target}').classList.contains('show') === ${open}
+            && !document.querySelector('${target}').classList.contains('collapsing')`);
+    }
+    await toggleListProducts(1, true);
+    await waitFor("document.querySelectorAll('#pre-cadastro-lista-detalhe-1 tbody tr').length === 2");
+    assert.deepEqual(await evaluate(`[...document.querySelector('#pre-cadastro-lista-detalhe-1 tbody tr').cells]
+        .map(cell => cell.textContent)`), ['Blusa <3', 'AABB00000401', 'P', 'Azul', '2', 'R$ 10,00', 'R$ 20,00', 'R$ 40,00']);
+    assert(await evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), 'Overflow da lista expandida no celular.');
+
+    await toggleListProducts(2, true);
+    await waitFor("document.querySelector('#pre-cadastro-lista-detalhe-2').textContent.includes('Não foi possível carregar')");
+    assert.equal(await evaluate("document.querySelector('#pre-cadastro-lista-detalhe-1-botao').getAttribute('aria-expanded')"), 'false');
+    await toggleListProducts(2, false);
+    await toggleListProducts(2, true);
+    await waitFor("document.querySelector('#pre-cadastro-lista-detalhe-2').textContent.includes('Nenhum produto')");
+    await toggleListProducts(1, true);
+    assert.equal(await evaluate("document.querySelectorAll('#pre-cadastro-lista-detalhe-1 tbody tr').length"), 2);
+    assert.deepEqual((await fs.readFile(listLog, 'utf8')).trim().split(/\r?\n/), ['1', '2', '2']);
+
     assert.deepEqual(errors, [], 'Erros JavaScript.');
     console.log('PASS: checkbox padrao, fotos sob demanda, selecao por item/origem, ampliacao, recarga sem perder edicoes, estado vazio, erro parcial e layout mobile.');
+    console.log('PASS: dados e variacoes preservados apos validacoes local e da API, com gravacao apos corrigir os campos.');
+    console.log('PASS: foco na categoria vazia ou no R3 ao abrir um item.');
+    console.log('PASS: accordion da lista carrega as variacoes sob demanda e permite tentar novamente apos erro.');
     console.log('Fixture e capturas:', fixture);
 } finally {
     if (ws) ws.close();

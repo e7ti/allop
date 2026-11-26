@@ -269,22 +269,36 @@ function cp_items_from_request(array $data): array
     return $items;
 }
 
-function cp_normalize_zero_quantities(array $items): array
+function cp_item_has_positive_quantity(array $tamanhos): bool
+{
+    foreach ($tamanhos as $tamanho) {
+        if ((int) ($tamanho['Sts'] ?? 1) === 0) {
+            continue;
+        }
+        $cores = is_array($tamanho['cores'] ?? null) ? $tamanho['cores'] : [];
+        foreach ($cores as $cor) {
+            if ((int) ($cor['Sts'] ?? 1) !== 0 && cp_decimal($cor['Qtde'] ?? 0) > 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+function cp_normalize_item_statuses(array $items): array
 {
     foreach ($items as &$item) {
-        $itemAtivo = (int) ($item['Sts'] ?? 1) !== 0;
         $tamanhos = is_array($item['tamanhos'] ?? null) ? $item['tamanhos'] : [];
-        $tamanhosAtivos = 0;
+        $itemAtivo = (int) ($item['Sts'] ?? 1) !== 0 && cp_item_has_positive_quantity($tamanhos);
 
         foreach ($tamanhos as &$tamanho) {
-            $qtdeTotalTamanho = cp_decimal($tamanho['qtde_total'] ?? 0);
-            $tamanhoAtivo = $itemAtivo && (int) ($tamanho['Sts'] ?? 1) !== 0 && $qtdeTotalTamanho > 0;
+            $tamanhoAtivo = $itemAtivo && (int) ($tamanho['Sts'] ?? 1) !== 0;
             $cores = is_array($tamanho['cores'] ?? null) ? $tamanho['cores'] : [];
             $coresAtivas = 0;
 
             foreach ($cores as &$cor) {
                 $corAtiva = $tamanhoAtivo && (int) ($cor['Sts'] ?? 1) !== 0;
-                if (!$corAtiva || cp_decimal($cor['Qtde'] ?? 0) <= 0) {
+                if (!$corAtiva) {
                     $cor['Sts'] = 0;
                     $cor['Qtde'] = 0;
                     $cor['percentual'] = 0;
@@ -293,6 +307,10 @@ function cp_normalize_zero_quantities(array $items): array
                 }
 
                 $cor['Sts'] = 1;
+                if (cp_decimal($cor['Qtde'] ?? 0) <= 0) {
+                    $cor['Qtde'] = 0;
+                    $cor['valor_total_produto'] = 0;
+                }
                 $coresAtivas += 1;
             }
             unset($cor);
@@ -305,14 +323,13 @@ function cp_normalize_zero_quantities(array $items): array
             } else {
                 $tamanho['Sts'] = 1;
                 $tamanho['Itens'] = $coresAtivas;
-                $tamanhosAtivos += 1;
             }
 
             $tamanho['cores'] = $cores;
         }
         unset($tamanho);
 
-        if (!$itemAtivo || $tamanhosAtivos === 0) {
+        if (!$itemAtivo) {
             $item['Sts'] = 0;
             $item['total_qtde'] = 0;
             $item['total_produto'] = 0;
@@ -355,7 +372,6 @@ function cp_validate_item_percentuais(array $items): void
             api_response(false, ['message' => "Informe ao menos um tamanho para a referência $referencia."], 422);
         }
 
-        $tamanhosAtivos = 0;
         $tamanhosUsados = [];
         foreach ($tamanhos as $tamanho) {
             $tamanhoAtivo = (int) ($tamanho['Sts'] ?? 1) !== 0;
@@ -371,8 +387,6 @@ function cp_validate_item_percentuais(array $items): void
             }
             $tamanhosUsados[$nomeTamanho] = true;
 
-            $tamanhosAtivos += 1;
-
             $cores = is_array($tamanho['cores'] ?? null) ? $tamanho['cores'] : [];
             $coresAtivas = array_values(array_filter($cores, static function (array $cor): bool {
                 return (int) ($cor['Sts'] ?? 1) !== 0;
@@ -380,11 +394,6 @@ function cp_validate_item_percentuais(array $items): void
             if (!$coresAtivas) {
                 api_response(false, ['message' => "Informe ao menos uma cor ativa para o tamanho $nomeTamanho."], 422);
             }
-            $qtdeTotalTamanho = max(0, (int) ($tamanho['qtde_total'] ?? 0));
-            if ($qtdeTotalTamanho <= 0) {
-                api_response(false, ['message' => "Item $referencia, tamanho $nomeTamanho: informe a quantidade total no rateio."], 422);
-            }
-
             $coresUsadas = [];
             foreach ($coresAtivas as $cor) {
                 $nomeCor = cp_trim($cor['cor'] ?? '');
@@ -423,6 +432,7 @@ const CP_STATUS_ABERTO = 0;
 const CP_STATUS_APROVADO_AGUARDANDO_FOTO = 1;
 const CP_STATUS_APROVADO = 2;
 const CP_STATUS_RECUSADO = 3;
+const CP_TOTAL_ZERADO_MESSAGE = 'O total do pedido deve ser diferente de R$ 0,00 para aprovar, enviar proposta ou publicar.';
 
 function cp_status_catalog_seed(): array
 {
@@ -1699,10 +1709,12 @@ function cp_workflow_update(int $id, string $workflowAction): void
         api_response(false, ['message' => 'Informe o pedido.'], 422);
     }
 
+    db()->beginTransaction();
     $stmt = db()->prepare(
-        "SELECT c.id, c.id AS ID, c.Localizacao, c.Publicado, c.status_id, c.Iteracao
+        "SELECT c.id, c.id AS ID, c.Localizacao, c.Publicado, c.status_id, c.Iteracao, c.ValorTotalPedido
            FROM cp_compras c
-          WHERE c.id = :id"
+          WHERE c.id = :id
+          FOR UPDATE"
     );
     $stmt->execute(['id' => $id]);
     $pedido = $stmt->fetch();
@@ -1719,6 +1731,10 @@ function cp_workflow_update(int $id, string $workflowAction): void
         api_response(false, [
             'message' => "Pedido com localização {$pedido['Localizacao']} não permite $operation. Apenas visualização e impressão.",
         ], 403);
+    }
+
+    if (in_array($workflowAction, ['enviar_proposta', 'aprovar'], true) && cp_decimal($pedido['ValorTotalPedido']) === 0.0) {
+        api_response(false, ['message' => CP_TOTAL_ZERADO_MESSAGE], 422);
     }
 
     $usuario = cp_current_user_name();
@@ -1759,6 +1775,7 @@ function cp_workflow_update(int $id, string $workflowAction): void
             'usuario' => $usuario,
             'id' => $id,
         ]);
+        db()->commit();
         api_response(true, [
             'message' => 'Proposta enviada ao fornecedor por e-mail.',
             'destinatarios' => $recipientCount,
@@ -1803,6 +1820,7 @@ function cp_workflow_update(int $id, string $workflowAction): void
                 'usuario' => $usuario,
                 'id' => $id,
             ]);
+            db()->commit();
             api_response(true, [
                 'message' => 'Pedido aprovado aguardando foto fornecedor e enviado ao fornecedor por e-mail.',
                 'destinatarios' => $recipientCount,
@@ -1827,6 +1845,7 @@ function cp_workflow_update(int $id, string $workflowAction): void
             'usuario' => $usuario,
             'id' => $id,
         ]);
+        db()->commit();
         api_response(true, ['message' => $statusIdAprovacao === CP_STATUS_APROVADO ? 'Pedido aprovado.' : 'Pedido aprovado aguardando foto fornecedor.']);
     }
 
@@ -1858,6 +1877,7 @@ function cp_workflow_update(int $id, string $workflowAction): void
             'usuario' => $usuario,
             'id' => $id,
         ]);
+        db()->commit();
         api_response(true, ['message' => 'Pedido recusado.']);
     }
 
@@ -2027,7 +2047,7 @@ try {
             $payload['DataPedido'] = date('Y-m-d');
         }
         $items = cp_items_from_request($data);
-        $items = cp_normalize_zero_quantities($items);
+        $items = cp_normalize_item_statuses($items);
         cp_validate_item_percentuais($items);
 
         $total = 0.0;
@@ -2047,7 +2067,7 @@ try {
                 }
             }
         }
-        $payload['ValorTotalPedido'] = $total;
+        $payload['ValorTotalPedido'] = round($total, 2);
 
         $user = current_user();
         $payload['Usuario'] = (string) ($user['login'] ?? $user['nome'] ?? '');
@@ -2055,23 +2075,31 @@ try {
             $payload['StsMotivo'] = '';
         }
 
-        if ($id > 0) {
-            cp_require_pedido_editavel($id, 'editar');
-            $stmtDataPedido = db()->prepare("SELECT DataPedido FROM cp_compras WHERE id = :id LIMIT 1");
-            $stmtDataPedido->execute(['id' => $id]);
-            $payload['DataPedido'] = (string) ($stmtDataPedido->fetchColumn() ?: date('Y-m-d'));
-        } else {
+        if ($id <= 0) {
             $payload['Sts'] = 'Aberto';
             $payload['Publicado'] = 0;
             $payload['StsMotivo'] = '';
             $payload['Localizacao'] = 'KidStok';
         }
 
-        cp_validate_header($payload);
         $payload['status_id'] = cp_status_id($payload['Sts']);
         unset($payload['Sts']);
 
         db()->beginTransaction();
+
+        if ($id > 0) {
+            $stmtDataPedido = db()->prepare("SELECT DataPedido FROM cp_compras WHERE id = :id FOR UPDATE");
+            $stmtDataPedido->execute(['id' => $id]);
+            $payload['DataPedido'] = (string) ($stmtDataPedido->fetchColumn() ?: date('Y-m-d'));
+            cp_require_pedido_editavel($id, 'editar');
+        }
+        cp_validate_header($payload);
+        if ($payload['ValorTotalPedido'] === 0.0 && (
+            $payload['Publicado'] !== 0
+            || in_array($payload['status_id'], [CP_STATUS_APROVADO, CP_STATUS_APROVADO_AGUARDANDO_FOTO], true)
+        )) {
+            api_response(false, ['message' => CP_TOTAL_ZERADO_MESSAGE], 422);
+        }
 
         if ($id > 0) {
             $payload['Alteracao'] = date('Y-m-d');

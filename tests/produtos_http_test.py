@@ -24,6 +24,7 @@ FILES = [
     "includes/auth.php", "includes/permissions.php", "includes/layout.php",
     "includes/produtos.php", "includes/produtos_workflow.php", "api/bootstrap.php",
     "api/cadastros/produtos.php", "api/cadastros/produtos_processos.php",
+    "api/compras/pre_cadastro_produtos.php", "includes/pre_cadastro_tributos.php",
     "mod/cadastros/produtos/produtos_lista.php", "mod/cadastros/produtos/produtos_form.php",
     "scripts/seed_produtos.php",
     "includes/grupo_categoria.php", "api/cadastros/grupo_categoria.php",
@@ -61,6 +62,15 @@ for table, schema in schemas.items():
 db.executescript("""
 CREATE TABLE produtos_fotos(Referencia TEXT, Sequencia INTEGER, Foto BLOB, Usuario TEXT, Inclusao TEXT);
 CREATE TABLE produtos_referencias_prod(Referencia TEXT);
+CREATE TABLE pre_cadastro(id INTEGER PRIMARY KEY, consolidado INTEGER DEFAULT 0);
+CREATE TABLE pre_cadastro_item(
+ id INTEGER PRIMARY KEY, pre_cadastro_id INTEGER, referencia_fornecedor TEXT, referencia_master TEXT,
+ r1 TEXT, r2 TEXT, r3 TEXT, codigo_fornecdor TEXT, colecao_id INTEGER, linha INTEGER, Grupo TEXT, grupo_categoria TEXT,
+ composicao_id INTEGER, caracteristica_id INTEGER, genero_id INTEGER, descricao TEXT, Unidade TEXT, ncm TEXT,
+ origem TEXT, cst_icms TEXT, cst_pis TEXT, cst_cofins TEXT, cst_ipi TEXT, cfop TEXT);
+CREATE TABLE pre_cadastro_item_pro(
+ id INTEGER PRIMARY KEY, pre_cadastro_item_id INTEGER, referencia TEXT UNIQUE, tamanho TEXT, cor TEXT,
+ sku TEXT, qtde REAL, preco_compra REAL, preco_atacado REAL, preco_varejo REAL);
 CREATE TABLE seg_menu(id INTEGER PRIMARY KEY, menu TEXT);
 CREATE TABLE seg_perfil(id INTEGER PRIMARY KEY, nome TEXT);
 CREATE TABLE seg_aplicacoes(id INTEGER PRIMARY KEY AUTOINCREMENT, nome TEXT, rota TEXT, menu_id INTEGER, ordem INTEGER);
@@ -112,6 +122,8 @@ const DB_NAME = 'fixture';
 class FixturePDO extends PDO {
  public function prepare(string $query, array $options=[]): PDOStatement|false {
   $query = str_replace(' FOR UPDATE', '', $query);
+  if (str_contains($query, 'information_schema.TABLES'))
+   $query = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=:table_name";
   if (str_contains($query, 'information_schema.KEY_COLUMN_USAGE'))
    $query = "SELECT '' AS TABLE_NAME, '' AS COLUMN_NAME, '' AS REFERENCED_COLUMN_NAME WHERE 1=0 AND :table IS NOT NULL";
   return parent::prepare($query, $options);
@@ -163,6 +175,10 @@ def api(entity, action="list", data=None, status=200):
 
 def process(action, data=None, status=200):
     return request("/api/cadastros/produtos_processos.php", {"action": action, "csrf": "fixture-token", **(data or {})}, status)
+
+
+def consolidate_pre_cadastro(pre_cadastro_id, status=200):
+    return request("/api/compras/pre_cadastro_produtos.php?action=consolidate", {"id": pre_cadastro_id}, status)
 
 
 try:
@@ -495,6 +511,72 @@ try:
         db.commit()
         db.close()
         association(status=403)
+    db = sqlite3.connect(TEMP / "fixture.sqlite")
+    for pre_cadastro_id, r3 in [(1, "7890"), (2, "7891")]:
+        master = "AABB" + r3
+        insert("pre_cadastro", {"id": pre_cadastro_id})
+        insert("pre_cadastro_item", {
+            "id": pre_cadastro_id, "pre_cadastro_id": pre_cadastro_id, "referencia_fornecedor": "REF",
+            "referencia_master": master, "r1": "AA", "r2": "BB", "r3": r3, "codigo_fornecdor": "REF" + r3,
+            "colecao_id": 1, "linha": 1, "Grupo": "INFANTIL", "grupo_categoria": "CAMISETA", "composicao_id": 1,
+            "caracteristica_id": 1, "genero_id": 1, "descricao": "Produto do pre-cadastro", "Unidade": "UN",
+            "ncm": "12345678", "origem": "0", "cst_icms": "000", "cst_pis": "01", "cst_cofins": "01",
+            "cst_ipi": "01", "cfop": "5102",
+        })
+        for color, sku in [("01", ""), ("02", "REF-SKU")]:
+            insert("pre_cadastro_item_pro", {
+                "pre_cadastro_item_id": pre_cadastro_id, "referencia": master + "04" + color, "tamanho": "04",
+                "cor": color, "sku": sku, "qtde": 2, "preco_compra": 11, "preco_atacado": 22, "preco_varejo": 44,
+            })
+    insert("pre_cadastro", {"id": 3})
+    db.commit()
+    list_path = "/api/compras/pre_cadastro_produtos.php?action=list_products&id="
+    products = request(list_path + "1")["products"]
+    assert products == [
+        {"descricao": "Produto do pre-cadastro", "referencia": "AABB789004" + color,
+         "tamanho": "TAM 04", "cor": "COR " + color, "qtde": 2, "preco_compra": 11, "preco_atacado": 22, "preco_varejo": 44}
+        for color in ("01", "02")
+    ]
+    assert request(list_path + "3")["products"] == []
+    request(list_path + "999", status=404)
+    consolidate_pre_cadastro(999, 404)
+    result = consolidate_pre_cadastro(1)
+    assert result["created"] == {"produtos_cab": 1, "produtos_cab_grade": 2, "produtos": 2}
+    assert db.execute("SELECT consolidado FROM pre_cadastro WHERE id=1").fetchone() == (1,)
+    assert db.execute("SELECT Consolidado FROM produtos_cab WHERE Referencia='AABB7890'").fetchone() == ("S",)
+    assert db.execute("SELECT Consolidado FROM produtos_cab_grade WHERE Referencia='AABB7890'").fetchall() == [("S",), ("S",)]
+    published = db.execute("""
+        SELECT p.Codigo, p.GTIN, p.PrecoCompra, p.PrecoCompraTabela, p.PrecoVendaTabela, p.Status, b.CodigoBarra
+          FROM produtos p JOIN produtos_barras b ON b.Codigo=p.Codigo
+         WHERE p.Distribuidora LIKE 'AABB7890%' ORDER BY p.Distribuidora
+    """).fetchall()
+    assert len(published) == 2
+    first_code, second_code = [row[0] for row in published]
+    assert int(second_code) == int(first_code) + 1
+    assert published == [
+        (first_code, first_code.zfill(14), 11, 22, 44, "Ativo", first_code),
+        (second_code, second_code.zfill(14), 11, 22, 44, "Inativo", "REF-SKU"),
+    ]
+    assert db.execute("SELECT COUNT(*) FROM produtos_log_preco WHERE Referencia LIKE 'AABB7890%'").fetchone() == (2,)
+    consolidate_pre_cadastro(1, 422)
+    insert("produtos", {"Codigo": "99999998", "Distribuidora": "AABB78910402", "Descricao": "Existente"})
+    db.commit()
+    assert any("ja existe no cadastro de produtos" in error for error in consolidate_pre_cadastro(2, 422)["errors"])
+    assert db.execute("SELECT Descricao FROM produtos WHERE Codigo='99999998'").fetchone() == ("Existente",)
+    db.execute("DELETE FROM produtos WHERE Codigo='99999998'")
+    db.execute("""CREATE TRIGGER fail_publication BEFORE INSERT ON produtos
+        WHEN NEW.Distribuidora='AABB78910402' BEGIN SELECT RAISE(ABORT, 'fixture: failure'); END""")
+    db.commit()
+    consolidate_pre_cadastro(2, 500)
+    assert db.execute("SELECT consolidado FROM pre_cadastro WHERE id=2").fetchone() == (0,)
+    for table, column in [("produtos_cab", "Referencia"), ("produtos_cab_grade", "Referencia"),
+                          ("produtos", "Distribuidora"), ("produtos_log_preco", "Referencia")]:
+        assert db.execute(f"SELECT 1 FROM {table} WHERE {column} LIKE 'AABB7891%'").fetchall() == []
+    assert db.execute("SELECT 1 FROM produtos_barras WHERE Codigo > ?", (second_code,)).fetchall() == []
+    db.execute("DROP TRIGGER fail_publication")
+    db.commit()
+    assert consolidate_pre_cadastro(2)["created"]["produtos"] == 2
+    db.close()
     print(f"PASS: {checks} verificações HTTP; fixture isolada em {TEMP}")
 finally:
     server.terminate()

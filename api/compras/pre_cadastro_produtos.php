@@ -8,6 +8,7 @@ $aplicacao_descricao = "API para gerar pre-cadastro de produtos a partir de pedi
 
 require_once __DIR__ . '/../bootstrap.php';
 require_once __DIR__ . '/../../includes/pre_cadastro_tributos.php';
+require_once __DIR__ . '/../../includes/produtos_workflow.php';
 api_require_login();
 
 $action = (string) ($_GET['action'] ?? $_POST['action'] ?? 'list');
@@ -374,7 +375,8 @@ function pc_load_pedido_rows(int $pedidoId): array
                 c.MarkupFranquia, c.MarkupTotal, c.ValorTotalPedido, c.status_id,
                 cd.NomeCD AS cd_nome,
                 COALESCE(NULLIF(e.Fantasia, ''), e.Nome) AS empresa_nome,
-                COALESCE(NULLIF(f.NomeFornecedor, ''), c.Fornecedor_id) AS fornecedor_nome
+                COALESCE(NULLIF(f.NomeFornecedor, ''), c.Fornecedor_id) AS fornecedor_nome,
+                f.CFOP_PP AS cfop_propria
            FROM cp_compras c
            LEFT JOIN empresas_cd cd ON cd.Codigo = c.cd_id
            LEFT JOIN empresas e ON e.Codigo = c.empresa_id
@@ -438,6 +440,8 @@ function pc_build_preview(int $pedidoId): array
     }
 
     $tributos = pc_tributos_padrao(db());
+    $cfopPropria = pc_trim($pedido['cfop_propria'] ?? '');
+    $cfopPropriaOption = pc_domain_value('cfops', 'CFOP', ['CFOP', 'Descricao'], $cfopPropria);
     $groups = [];
     $warnings = $tributos ? [] : ['Nenhum parametro tributario cadastrado em produtos_prm. Preencha os tributos antes de gravar.'];
     foreach ($rows as $row) {
@@ -484,7 +488,8 @@ function pc_build_preview(int $pedidoId): array
                 'Unidade_text' => 'PC - Peça',
                 'ncm' => $ncmOption['id'] ?? '',
                 'ncm_text' => $ncmOption['text'] ?? '',
-                'cfop_propria' => '',
+                'cfop_propria' => $cfopPropria,
+                'cfop_propria_text' => $cfopPropriaOption['text'] ?? $cfopPropria,
                 'setor_laranja' => 'N',
                 'preco_cheio' => 'N',
                 'agrupar_cores_duplicadas' => 'S',
@@ -541,6 +546,31 @@ function pc_build_preview(int $pedidoId): array
         'groups' => array_values($groups),
         'warnings' => array_values(array_unique($warnings)),
     ];
+}
+
+function pc_listar_produtos_pre_cadastro(int $preCadastroId): array
+{
+    $stmt = db()->prepare(
+        "SELECT item.descricao,
+                pro.referencia,
+                COALESCE(NULLIF(tamanho.Nome, ''), pro.tamanho) AS tamanho,
+                COALESCE(NULLIF(cor.Nome, ''), pro.cor) AS cor,
+                pro.qtde, pro.preco_compra, pro.preco_atacado, pro.preco_varejo
+           FROM pre_cadastro pc
+           LEFT JOIN pre_cadastro_item item ON item.pre_cadastro_id = pc.id
+           LEFT JOIN pre_cadastro_item_pro pro ON pro.pre_cadastro_item_id = item.id
+           LEFT JOIN produtos_tamanho tamanho ON tamanho.Codigo = pro.tamanho
+           LEFT JOIN produtos_cor cor ON cor.Codigo = pro.cor
+          WHERE pc.id = :id
+          ORDER BY item.id, pro.tamanho, pro.cor, pro.id"
+    );
+    $stmt->execute(['id' => $preCadastroId]);
+    $rows = $stmt->fetchAll();
+    if (!$rows) {
+        api_response(false, ['message' => 'Pré-cadastro não encontrado.'], 404);
+    }
+
+    return array_values(array_filter($rows, static fn(array $row): bool => $row['referencia'] !== null));
 }
 
 function pc_load_pre_cadastro(int $preCadastroId): array
@@ -900,7 +930,7 @@ function pc_validate_payload(array $groups, int $excludePreCadastroId = 0): arra
         }
         foreach (($group['items'] ?? []) as $iIndex => $item) {
             $itemLabel = $label . ', item ' . ($iIndex + 1) . ' (' . pc_trim($item['referencia_fornecedor'] ?? '') . ')';
-            foreach (['r2', 'r3', 'descricao', 'Unidade', 'cfop', 'cfop_propria', 'cst_icms', 'cst_pis', 'cst_cofins', 'cst_ipi'] as $field) {
+            foreach (['r2', 'r3', 'descricao', 'Unidade', 'cfop', 'cst_icms', 'cst_pis', 'cst_cofins', 'cst_ipi'] as $field) {
                 if (pc_trim($item[$field] ?? '') === '') {
                     $errors[] = "$itemLabel: informe $field.";
                 }
@@ -966,6 +996,15 @@ function pc_insert_all(array $groups): array
 {
     pc_normalize_groups_categories($groups);
     pc_aggregate_duplicate_products($groups);
+
+    $tributos = pc_tributos_padrao(db());
+    foreach ($groups as &$group) {
+        foreach ($group['items'] as $index => $item) {
+            $group['items'][$index] = pc_tributos_com_padrao($item, $tributos);
+        }
+    }
+    unset($group);
+
     $errors = pc_validate_payload($groups);
     if ($errors) {
         api_response(false, ['message' => 'Corrija as inconsistencias antes de gravar.', 'errors' => $errors], 422);
@@ -1074,7 +1113,7 @@ function pc_insert_all(array $groups): array
                     'cst_ipi' => pc_trim($item['cst_ipi']),
                     'aliquota_ipi' => pc_decimal($item['aliquota_ipi'] ?? 0),
                     'cfop' => pc_trim($item['cfop']),
-                    'cfop_propria' => pc_trim($item['cfop_propria']),
+                    'cfop_propria' => pc_null_if_empty($item['cfop_propria'] ?? null),
                     'sts' => (int) ($item['sts'] ?? 1),
                 ]);
                 $preCadastroItemId = (int) db()->lastInsertId();
@@ -1131,11 +1170,16 @@ function pc_update_all(int $preCadastroId, array $groups): array
 
     db()->beginTransaction();
     try {
-        $stmt = db()->prepare("SELECT id FROM pre_cadastro WHERE id = :id LIMIT 1");
+        $stmt = db()->prepare("SELECT consolidado FROM pre_cadastro WHERE id = :id LIMIT 1 FOR UPDATE");
         $stmt->execute(['id' => $preCadastroId]);
-        if (!$stmt->fetchColumn()) {
+        $consolidado = $stmt->fetchColumn();
+        if ($consolidado === false) {
             db()->rollBack();
             api_response(false, ['message' => 'Pre-cadastro nao encontrado.'], 404);
+        }
+        if ((int) $consolidado === 1) {
+            db()->rollBack();
+            api_response(false, ['message' => 'Pre-cadastro consolidado nao pode ser editado.'], 422);
         }
 
         pc_recalc_group($group);
@@ -1250,7 +1294,7 @@ function pc_update_all(int $preCadastroId, array $groups): array
                 'cst_ipi' => pc_trim($item['cst_ipi']),
                 'aliquota_ipi' => pc_decimal($item['aliquota_ipi'] ?? 0),
                 'cfop' => pc_trim($item['cfop']),
-                'cfop_propria' => pc_trim($item['cfop_propria']),
+                'cfop_propria' => pc_null_if_empty($item['cfop_propria'] ?? null),
                 'sts' => (int) ($item['sts'] ?? 1),
             ]);
             $preCadastroItemId = (int) db()->lastInsertId();
@@ -1358,6 +1402,8 @@ function pc_validate_consolidacao(array $header, array $items, array $productsBy
                 $gradeRefs[$referencia] = true;
                 if (pc_exists('produtos_cab_grade', 'Distribuidora', $referencia)) {
                     $errors[] = "$gradePrefix: referencia $referencia ja existe na grade de produtos.";
+                } elseif (pc_produto_codigo_por_distribuidora($referencia) !== null) {
+                    $errors[] = "$gradePrefix: referencia $referencia ja existe no cadastro de produtos.";
                 }
             }
         }
@@ -1366,13 +1412,13 @@ function pc_validate_consolidacao(array $header, array $items, array $productsBy
     return $errors;
 }
 
-function pc_load_consolidacao_data(int $preCadastroId): array
+function pc_load_consolidacao_data(int $preCadastroId): ?array
 {
     $stmt = db()->prepare("SELECT * FROM pre_cadastro WHERE id = :id LIMIT 1 FOR UPDATE");
     $stmt->execute(['id' => $preCadastroId]);
     $header = $stmt->fetch();
     if (!$header) {
-        api_response(false, ['message' => 'Pre-cadastro nao encontrado.'], 404);
+        return null;
     }
 
     $stmt = db()->prepare(
@@ -1406,27 +1452,42 @@ function pc_load_consolidacao_data(int $preCadastroId): array
 function pc_consolidar_pre_cadastro(int $preCadastroId): array
 {
     if ($preCadastroId <= 0) {
-        api_response(false, ['message' => 'Informe o pre-cadastro.'], 422);
+        return [422, ['message' => 'Informe o pre-cadastro.']];
     }
 
-    $created = ['produtos_cab' => 0, 'produtos_cab_grade' => 0];
-    db()->beginTransaction();
+    $created = ['produtos_cab' => 0, 'produtos_cab_grade' => 0, 'produtos' => 0];
+    $pdo = db();
+    $lockName = 'allop_produtos_' . DB_NAME;
+    $locked = false;
     try {
+        // Compartilha o controle da numeração com a consolidação e a importação de produtos.
+        if ($pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql') {
+            $stmt = $pdo->prepare('SELECT GET_LOCK(?, 10)');
+            $stmt->execute([$lockName]);
+            $locked = (int) $stmt->fetchColumn() === 1;
+            if (!$locked) {
+                return [409, ['message' => 'Outro processamento de produtos está em andamento. Tente novamente.']];
+            }
+        }
+        $pdo->beginTransaction();
         $loaded = pc_load_consolidacao_data($preCadastroId);
+        if ($loaded === null) {
+            return [404, ['message' => 'Pre-cadastro nao encontrado.']];
+        }
         $header = $loaded['header'];
         $items = $loaded['items'];
         $productsByItem = $loaded['products_by_item'];
         $errors = pc_validate_consolidacao($header, $items, $productsByItem);
         if ($errors) {
-            db()->rollBack();
-            api_response(false, ['message' => 'Corrija as inconsistencias antes de consolidar.', 'errors' => $errors], 422);
+            return [422, ['message' => 'Corrija as inconsistencias antes de consolidar.', 'errors' => $errors]];
         }
 
         $user = current_user();
         $usuario = pc_cut((string) ($user['login'] ?? $user['nome'] ?? 'sistema'), 0, 30);
         $now = date('Y-m-d H:i:s');
+        $workflow = new ProdutosWorkflow($pdo, $usuario);
 
-        $cabStmt = db()->prepare(
+        $cabStmt = $pdo->prepare(
             "INSERT INTO produtos_cab
                 (Referencia, Fornecedor, CodFornecedor, CodFornecedorR3, Categoria, Grupo, GrupoCategoria,
                  Colecao, Linha, Composicao, Caracteristica, Genero, Descricao, DescricaoComplementar,
@@ -1442,7 +1503,7 @@ function pc_consolidar_pre_cadastro(int $preCadastroId): array
                  :Peso, :PrecoCompra, :PrecoCompraTabela, :PrecoVendaTabela, :SetorLaranja, :Encomenda,
                  :PrecoCheio, :Status, :Inclusao, :Alteracao, :Usuario, :Consolidado, :Estilo, :Foto)"
         );
-        $gradeStmt = db()->prepare(
+        $gradeStmt = $pdo->prepare(
             "INSERT INTO produtos_cab_grade
                 (Referencia, Distribuidora, GTIN, Linha, Colecao, Grupo, GrupoCategoria, Composicao,
                  Caracteristica, Descricao, DescricaoComplementar, Unidade, Cor, Genero, Fornecedor,
@@ -1502,7 +1563,7 @@ function pc_consolidar_pre_cadastro(int $preCadastroId): array
                 'Inclusao' => $now,
                 'Alteracao' => $now,
                 'Usuario' => $usuario,
-                'Consolidado' => 'N',
+                'Consolidado' => 'S',
                 'Estilo' => (int) ($item['estilo'] ?? 0),
                 'Foto' => 0,
             ];
@@ -1517,7 +1578,7 @@ function pc_consolidar_pre_cadastro(int $preCadastroId): array
             $created['produtos_cab']++;
 
             foreach ($products as $product) {
-                $gradeStmt->execute($base + [
+                $grade = $base + [
                     'Distribuidora' => pc_trim($product['referencia']),
                     'GTIN' => '',
                     'Cor' => pc_trim($product['cor']),
@@ -1527,22 +1588,30 @@ function pc_consolidar_pre_cadastro(int $preCadastroId): array
                     'PrecoCompra' => pc_decimal($product['preco_compra'] ?? 0),
                     'LocalFisico' => null,
                     'CodigoAlternativo' => pc_cut(pc_trim($product['sku'] ?? ''), 0, 20),
-                ]);
+                ];
+                $gradeStmt->execute($grade);
                 $created['produtos_cab_grade']++;
+                $workflow->insertProductFromGrade($grade);
+                $created['produtos']++;
             }
         }
 
-        $stmt = db()->prepare("UPDATE pre_cadastro SET consolidado = 1 WHERE id = :id");
+        $stmt = $pdo->prepare("UPDATE pre_cadastro SET consolidado = 1 WHERE id = :id");
         $stmt->execute(['id' => $preCadastroId]);
-        db()->commit();
+        $pdo->commit();
     } catch (Throwable $e) {
-        if (db()->inTransaction()) {
-            db()->rollBack();
+        return [500, ['message' => 'Nao foi possivel consolidar o pre-cadastro: ' . $e->getMessage()]];
+    } finally {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
         }
-        api_response(false, ['message' => 'Nao foi possivel consolidar o pre-cadastro: ' . $e->getMessage()], 500);
+        if ($locked) {
+            $stmt = $pdo->prepare('SELECT RELEASE_LOCK(?)');
+            $stmt->execute([$lockName]);
+        }
     }
 
-    return $created;
+    return [200, ['message' => 'Pre-cadastro consolidado com sucesso.', 'created' => $created]];
 }
 
 function pc_prepare_pre_cadastro_history_tables(): void
@@ -1718,6 +1787,10 @@ function pc_gerar_compra_pre_cadastro(int $preCadastroId): array
     db()->beginTransaction();
     try {
         $loaded = pc_load_consolidacao_data($preCadastroId);
+        if ($loaded === null) {
+            db()->rollBack();
+            api_response(false, ['message' => 'Pre-cadastro nao encontrado.'], 404);
+        }
         $header = $loaded['header'];
         $items = $loaded['items'];
         $productsByItem = $loaded['products_by_item'];
@@ -1855,6 +1928,9 @@ try {
     if ($action === 'get') {
         api_response(true, pc_load_pre_cadastro((int) ($data['id'] ?? $_GET['id'] ?? 0)));
     }
+    if ($action === 'list_products') {
+        api_response(true, ['products' => pc_listar_produtos_pre_cadastro((int) ($data['id'] ?? $_GET['id'] ?? 0))]);
+    }
     if ($action === 'save') {
         $groups = json_decode((string) ($data['groups_json'] ?? '[]'), true);
         if (!is_array($groups) || !$groups) {
@@ -1872,8 +1948,8 @@ try {
         api_response(true, ['message' => 'Pre-cadastro atualizado com sucesso.', 'created' => $created]);
     }
     if ($action === 'consolidate') {
-        $created = pc_consolidar_pre_cadastro((int) ($data['id'] ?? 0));
-        api_response(true, ['message' => 'Pre-cadastro consolidado com sucesso.', 'created' => $created]);
+        [$status, $response] = pc_consolidar_pre_cadastro((int) ($data['id'] ?? 0));
+        api_response($status === 200, $response, $status);
     }
     if ($action === 'history') {
         $moved = pc_mover_pre_cadastro_historico((int) ($data['id'] ?? 0));

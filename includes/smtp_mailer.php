@@ -101,7 +101,20 @@ function smtp_send(array $config, array $recipients, string $subject, string $bo
         $context
     );
     if (!$socket) {
-        throw new RuntimeException('Não foi possível conectar ao servidor SMTP: ' . $errorMessage);
+        $diagnostic = str_replace(["\r", "\n"], ' ', $errorMessage);
+        error_log('Falha na conexão SMTP (' . $errorNumber . '): ' . $diagnostic);
+
+        if (stripos($errorMessage, 'getaddrinfo') !== false) {
+            throw new RuntimeException(
+                'O e-mail não foi enviado porque o sistema não encontrou o endereço do servidor de e-mail “' . $host . '”. '
+                . 'Peça ao responsável para conferir o campo Servidor em Configurações > E-mail, na conta do CD e da empresa do pedido.'
+            );
+        }
+
+        throw new RuntimeException(
+            'O e-mail não foi enviado porque o sistema não conseguiu se conectar ao servidor de e-mail “' . $host . '”. '
+            . 'Peça ao responsável para conferir o servidor e a porta em Configurações > E-mail, na conta do CD e da empresa do pedido.'
+        );
     }
 
     stream_set_timeout($socket, 20);

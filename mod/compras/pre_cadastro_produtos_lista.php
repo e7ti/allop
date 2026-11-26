@@ -77,7 +77,7 @@ render_header('Pre Cadastro Produtos', [
                 <table class="table table-custom align-middle mb-0">
                     <thead>
                         <tr>
-                            <th>ID</th>
+                            <th>Pré-cadastro</th>
                             <th>Pedido</th>
                             <th>CD</th>
                             <th>Empresa</th>
@@ -93,10 +93,17 @@ render_header('Pre Cadastro Produtos', [
                             <th class="text-end">Ações</th>
                         </tr>
                     </thead>
-                    <tbody>
+                    <tbody id="pre-cadastro-lista-accordion">
                         <?php foreach ($rows as $row): ?>
+                            <?php $detalheId = 'pre-cadastro-lista-detalhe-' . $row['id']; ?>
                             <tr>
-                                <td data-label="ID"><?= h($row['id']) ?></td>
+                                <td data-label="Pré-cadastro">
+                                    <button class="btn btn-sm btn-outline-secondary dropdown-toggle text-nowrap pre-cadastro-lista-toggle collapsed"
+                                            id="<?= h($detalheId) ?>-botao" type="button" data-bs-toggle="collapse"
+                                            data-bs-target="#<?= h($detalheId) ?>" aria-controls="<?= h($detalheId) ?>" aria-expanded="false">
+                                        <span class="visually-hidden">Produtos do pré-cadastro </span>ID <?= h($row['id']) ?>
+                                    </button>
+                                </td>
                                 <td data-label="Pedido"><?= h($row['cp_compras_id']) ?></td>
                                 <td data-label="CD"><?= h($row['cd_nome'] ?? '') ?></td>
                                 <td data-label="Empresa"><?= h($row['empresa_nome'] ?? '') ?></td>
@@ -127,6 +134,15 @@ render_header('Pre Cadastro Produtos', [
                                     <?php if ((int) ($row['consolidado'] ?? 0) === 1): ?>
                                         <button class="btn btn-sm btn-outline-secondary btn-history btn-pre-cadastro-historico" type="button" data-id="<?= h($row['id']) ?>" data-bs-toggle="tooltip" title="Move pre cadastro para historico">Histórico</button>
                                     <?php endif; ?>
+                                </td>
+                            </tr>
+                            <tr class="pre-cadastro-lista-detalhe">
+                                <td colspan="14">
+                                    <div class="collapse pre-cadastro-lista-produtos" id="<?= h($detalheId) ?>" data-id="<?= h($row['id']) ?>"
+                                         data-bs-parent="#pre-cadastro-lista-accordion" role="region" aria-labelledby="<?= h($detalheId) ?>-botao">
+                                        <div class="fw-semibold mb-2">Produtos do pré-cadastro</div>
+                                        <div class="pre-cadastro-lista-grade" aria-live="polite"></div>
+                                    </div>
                                 </td>
                             </tr>
                         <?php endforeach; ?>
