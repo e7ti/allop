@@ -3,12 +3,12 @@
 **Projeto correto para manutencao:** `D:\E7TI\PHP\allop`  
 **Atencao:** CERTIFIQUE-SE QUE VOCE ESTA NO WORKSPACE ALLOP.
 
-**Documento-base:** 01/06/2026  
-**Ultima revisao documental:** 12/11/2026
-**Ultima revisao conferida do codigo:** 12/11/2026
-**Ultima revisao conferida do `banco.sql`:** 03/11/2026
-**Ultima revisao conferida do `banco_fotos.sql`:** 03/11/2026
-**Escopo desta revisao (12/11/2026):** leitura estatica da estrutura, inicializacao, autenticacao, menu, APIs, telas e scripts, com conferencia dos contratos de e-mail e de Cadastros > Produtos. Antes do commit, a sintaxe PHP/JavaScript foi validada e a suite isolada passou com 216 verificacoes HTTP em fixture SQLite. Nao houve conexao aos bancos configurados, envio SMTP, execucao de seeds, ajuste de triggers ou nova execucao dos testes de navegador. As datas de conferencia dos dumps acima foram mantidas como registro da revisao anterior.
+- **Documento-base** de 01/06/2026
+- **Ultima revisao documental** em 30/11/2026
+- **Codigo conferido** na copia de trabalho sobre o commit `b30750e`, incluindo as alteracoes locais de pre-cadastro
+- **Conferencia dos dumps** em 30/11/2026, nas definicoes de pre-cadastro em `banco.sql` e nas tabelas usadas pela consolidacao em `banco_fotos.sql`
+
+A revisao de 30/11/2026 confere o fluxo de login e atualiza as regras de inclusao, edicao e consolidacao do pre-cadastro, incluindo a copia das fotos de compra. Foram executadas 232 verificacoes HTTP em fixture SQLite, 32 verificacoes de parametros tributarios em SQLite em memoria e o teste do pre-cadastro no Chrome com APIs simuladas. Os bancos MySQL e o SMTP dos ambientes configurados ficaram fora da validacao.
 
 **Verificacoes historicas:** em 04/11/2026, foram registradas 215 verificacoes HTTP em copia temporaria com SQLite e conferencia do cadastro de Produtos com accordion e cinco abas no Chrome local, em desktop e celular; Valores foi conferido em 03/11/2026. As capturas e verificacoes visuais nao foram refeitas em 12/11/2026. Os testes isolados nao comprovam integracao ou concorrencia MySQL; a conferencia visual especifica dos quatro accordions de associacoes permanece pendente. A integracao de 30/10/2026 esta registrada em `docs/conversao_produtos.md`.
 
@@ -70,7 +70,7 @@ index.php
 | `assets/vendor/` | Bootstrap, jQuery e Select2 locais. |
 | `assets/img/` | Logos e imagens institucionais, incluindo `SemFoto.png` como placeholder atual de item sem foto. |
 | `scripts/` | Rotinas administrativas, incluindo `seed_aplicacoes.php`. |
-| `tests/` | Teste HTTP isolado de Produtos com fixture SQLite e testes de interface de Valores e do cadastro com accordion, usando Node.js e Chrome local. |
+| `tests/` | Suite HTTP de Produtos e pre-cadastro com fixture SQLite, teste isolado de parametros tributarios e testes de interface de Valores, cadastro com accordion e pre-cadastro em Node.js e Chrome. |
 | `docs/` | Documentacao e registros auxiliares. |
 | `banco.sql` | Dump estrutural do banco principal. |
 | `banco_fotos.sql` | Dump estrutural do banco de fotos. |
@@ -79,7 +79,8 @@ index.php
 Arquivos Markdown/documentacao proprios:
 
 - `docs/plaintext.md`: este documento, fonte principal de manutencao;
-- `docs/conversao_produtos.md`: registro da integracao de Produtos de 30/10/2026, regras, ativacao e verificacoes historicas;
+- A integracao de 30/10/2026, a ativacao e as verificacoes da epoca estao na [Conversao de Produtos](conversao_produtos.md).
+- O catalogo de aplicacoes e a estrutura observada em producao em 23/11/2026 estao na [Auditoria do menu](auditoria_menu.md).
 - `docs/plaintext.txt`: documento legado de padroes;
 - `docs/def.txt`: briefing inicial legado.
 
@@ -95,6 +96,7 @@ Arquivos Markdown/documentacao proprios:
 | `includes/layout.php` | Renderiza header, menu, area de conteudo, footer e assets locais. |
 | `includes/smtp_mailer.php` | Cliente SMTP por socket com SSL implicito, STARTTLS e autenticacao opcional. |
 | `includes/pre_cadastro_tributos.php` | Leitura e mapeamento de `produtos_prm` para os tributos do pre-cadastro, com preservacao de campos ja preenchidos. |
+| `includes/pre_cadastro_validacao.php` | Define os campos obrigatorios do item e os campos tributarios decimais. O formulario repassa as listas para `assets/js/app.js` e a API as aplica na gravacao e na consolidacao. |
 | `api/bootstrap.php` | Inicializacao comum das APIs, `api_response()`, `request_data()` e `api_require_login()`. |
 | `sx.php` | Fluxo publico de troca de senha por usuario, com token CSRF proprio e Select2 remoto interno ao arquivo. |
 | `assets/js/app.js` | CRUD generico, Select2, alertas, confirmacao, sincronizacao de grids, ViaCEP, empresas, e-mail e fluxo completo de compras. |
@@ -281,6 +283,7 @@ Conferencia de estrutura em 23/11/2026: no banco de producao configurado em `con
 - `ModoAutenticado = S`: AUTH LOGIN usando `Email` e `Senha`;
 - verifica certificado e nome do servidor nas conexoes TLS e configura timeout de 20 segundos para conexao e leitura;
 - valida servidor, porta positiva e e-mail remetente no momento do envio; ignora destinatarios invalidos e elimina duplicados pelo endereco;
+- em falhas de conexao, registra o diagnostico no log do PHP e orienta conferir o servidor em caso de falha de resolucao de nome ou o servidor e a porta nos demais casos.
 - usa `Email` como remetente e `NomeConta` como nome de exibicao, com fallback para Kidstok quando a chave nao e informada;
 - aceita texto puro e HTML como alternativas MIME em UTF-8/Base64. O envio da proposta fornece os dois formatos.
 
@@ -324,16 +327,16 @@ Salvar uma conta nao testa conexao ou autenticacao SMTP. A API de configuracoes 
 
 `mod/compras/pre_cadastro_produtos_lista.php` usa a rota cadastrada no menu Compras pelo seed. A tela lista os pre-cadastros ja gerados, exibe fornecedor e categoria com codigo e nome, destaca o status de consolidacao e disponibiliza as acoes conforme o estado do registro.
 
-`mod/compras/pre_cadastro_produtos_form.php` e a tela de inclusao/edicao. Ela permite selecionar um pedido aprovado via Select2, carregar a hierarquia ativa de compras e montar os dados que serao gravados em `pre_cadastro`, `pre_cadastro_item` e `pre_cadastro_item_pro`.
+`mod/compras/pre_cadastro_produtos_form.php` lista os pedidos aprovados disponiveis para novo pre-cadastro. A lista pode ser filtrada por numero do pedido, data do pedido, data de aprovacao e fornecedor. A acao `Gerar Dados` abre o formulario com o pedido selecionado, carrega a hierarquia ativa de compras e monta os dados para `pre_cadastro`, `pre_cadastro_item` e `pre_cadastro_item_pro`.
 
 Regras atuais:
 
-- somente pedidos com `status_id = 2` (`Aprovado`) e ainda nao vinculados a `pre_cadastro.cp_compras_id` entram na pesquisa para novo pre-cadastro;
+- a lista inicial mostra pedidos aprovados (`status_id = 2`) com ao menos uma combinacao de item, tamanho e cor ativos. Pedidos ja vinculados a um pre-cadastro ativo ou historico ficam fora da lista.
 - `pre_cadastro` agrupa por pedido, categoria do item e data de entrega efetiva do tamanho ou do item;
 - campos vindos do pedido e dos itens de compra sao preenchidos automaticamente quando existem;
 - a colecao pode ser carregada de `pf_colecao` usando o SKU e o fornecedor;
 - a descricao do item e ajustada em `descricao` com ate 50 caracteres e `descricao_complementar` com o restante usado pela tela;
-- `r3` inicia em branco em novos registros, recebe foco ao clicar no item e deve ser informado pelo usuario antes de gravar;
+- `r3` inicia em branco em novos registros e deve ser informado pelo usuario antes de gravar. Ao abrir um item, o foco vai para a categoria se estiver vazia ou para o R3 se a categoria ja estiver informada.
 - `r3` aceita apenas 4 numeros;
 - `referencia_master` e `referencia` sao calculadas na tela a partir de `r1`, `r2`, `r3`, tamanho e cor;
 - `Grupo` usa pesquisa distinta e `Grupo/Categoria` e filtrado pelo grupo selecionado;
@@ -343,12 +346,14 @@ Regras atuais:
 - campos sem origem em compras e campos com relacionamento usam Select2 remoto na propria API;
 - os campos `preco_cheio` e `setor_laranja` usam toggles Sim/Nao no bloco Dados do item, junto de `Somar tamanho/cor duplicado`; a grade mantem os controles por cor, sem repetir os campos no cabecalho de cada tamanho;
 - quando `preco_cheio` e Sim, o Atacado acompanha o Varejo; o valor anterior do Atacado fica preservado para restauracao ao voltar para Nao;
-- o item possui a opcao `Somar tamanho/cor duplicado`, marcada por padrao na geracao e na reabertura. E uma opcao de processamento, sem coluna propria persistida; desmarca-la vale para o envio atual. A tela e a API usam `S` quando a propriedade esta ausente, respeitando `N` explicito. Quando marcada, juntam referencias completas repetidas no grupo antes de validar/gravar, somam as quantidades e usam o maior preco entre as linhas agrupadas;
-- campos tributarios obrigatorios incluem `cfop`, `cfop_propria`, `cst_icms`, `cst_pis`, `cst_cofins` e `cst_ipi`;
-- ao gerar dados, a aba Tributos recebe os padroes do primeiro registro de `produtos_prm` por `Codigo` crescente: `CFOP`, `Origem`, CSTs e aliquotas de ICMS/PIS/COFINS/IPI; `ReducaoBaseICMS` preenche `reducao_icms`. Os seletores recebem codigo e descricao dos dominios, preservando `0` e zeros iniciais. Ao reabrir um pre-cadastro nao consolidado, apenas valores ausentes, nulos ou vazios recebem os padroes; valores salvos, inclusive aliquota zero, sao mantidos. Consolidados conservam os dados salvos. `CFOP propria` nao possui coluna equivalente em `produtos_prm` e continua manual; o NCM continua vindo do pedido. Sem parametros, a geracao avisa e mantem o preenchimento manual, sem assumir CFOP fixo;
-- a gravacao valida campos obrigatorios, pedido aprovado, categoria, R2, R3, tamanho, cor, NCM, duplicidade de referencia e existencia de `referencia_master` em `produtos_cab` antes de inserir ou alterar;
-- `estilo` e `origem` sao persistidos quando informados na tela;
+- o item possui a opcao `Somar tamanho/cor duplicado`, marcada por padrao na geracao e na reabertura. A selecao vale para o envio atual e fica apenas em memoria. A tela e a API usam `S` quando a propriedade esta ausente, respeitando `N` explicito. Quando marcada, a API agrupa referencias completas repetidas no grupo apos conferir os campos obrigatorios e antes de verificar duplicidades. O agrupamento soma as quantidades e usa o maior preco entre as linhas agrupadas.
+- a aba Dados exige fornecedor (R1), categoria (R2), R3, descricao, codigo do fornecedor, composicao em texto, unidade, NCM, colecao, linha, grupo, grupo/categoria, composicao, caracteristica, genero e estilo. A descricao complementar e opcional. A referencia master e calculada a partir de R1, R2 e R3. Os controles Sim/Nao tem uma opcao selecionada.
+- ao gerar dados, a aba Tributos recebe os padroes do primeiro registro de `produtos_prm` por `Codigo` crescente para `CFOP`, `Origem`, CSTs, aliquotas de ICMS/PIS/COFINS/IPI e `ReducaoBaseICMS`, que preenche `reducao_icms`. Os seletores recebem codigo e descricao dos dominios, preservando `0` e zeros iniciais. Ao reabrir um pre-cadastro em edicao, os padroes preenchem campos ausentes, nulos ou vazios. Valores ja preenchidos, incluindo aliquota zero, e dados de consolidados sao preservados. Sem parametros, a geracao avisa e deixa esses campos para preenchimento manual. O NCM vem do pedido.
+- `CFOP propria` e opcional. Na geracao, recebe `produtos_fornecedor.CFOP_PP` quando informado e pode ser alterado na tela. Em branco, e gravado como `NULL`.
+- a aba Tributos exige origem, os quatro CSTs, CFOP, aliquotas e reducao de ICMS. Os campos decimais aceitam ponto ou virgula como separador decimal e distinguem zero de campo vazio. A API aplica os padroes tributarios ao montar a previa e ao carregar um registro editavel. `save` e `update` exigem que o valor ja esteja presente nos dados enviados.
+- cada grupo exige ao menos um item e cada item exige ao menos uma variacao com tamanho e cor. A API valida o pedido aprovado, as categorias e o NCM, e rejeita referencias duplicadas e masters ja existentes em `produtos_cab`.
 - a gravacao usa transacao unica no banco principal e faz rollback em erro.
+- erros de validacao na tela ou na API preservam os dados digitados e as variacoes para correcao e novo envio.
 - a edicao abre os itens recolhidos e nao permite salvar quando `pre_cadastro.consolidado = 1`;
 - apos consolidar, o pre-cadastro fica bloqueado para edicao.
 
@@ -361,9 +366,10 @@ Acoes de `api/compras/pre_cadastro_produtos.php`:
 | `options` | Pesquisa opcoes remotas de pedido, fornecedor, categoria, grupo, composicao, caracteristica, genero, estilo, origem, tributacao, tamanho, cor e demais relacionamentos da tela. |
 | `preview` | Carrega os dados do pedido aprovado e monta a estrutura inicial de pre-cadastro. |
 | `get` | Carrega um pre-cadastro existente com cabecalho, itens, tamanhos, cores e status de consolidacao. |
+| `list_products` | Retorna descricao, referencia, tamanho, cor, quantidade e precos das variacoes do pre-cadastro pelo ID. |
 | `save` | Insere `pre_cadastro`, `pre_cadastro_item` e `pre_cadastro_item_pro`. |
 | `update` | Atualiza um pre-cadastro ainda nao consolidado, recriando os filhos dentro da transacao. |
-| `consolidate` | Gera `produtos_cab` a partir de `pre_cadastro_item` e `produtos_cab_grade` a partir de `pre_cadastro_item_pro` usando campos do item, com `Consolidado = 'S'` em ambas as tabelas. Insere cada variação em `produtos` e marca `pre_cadastro.consolidado = 1` na mesma transação. |
+| `consolidate` | Gera `produtos_cab` e `produtos_cab_grade` com `Consolidado = 'S'`, insere cada variacao em `produtos`, copia as fotos de compra e marca `pre_cadastro.consolidado = 1` na mesma transacao. |
 | `generate_purchase` | Gera pedidos na tabela `compras` e itens em `compras_itens` a partir de pre-cadastro consolidado, depois move o pre-cadastro para historico. |
 | `history` | Move o registro para `pre_cadastro_hst`, `pre_cadastro_item_hst` e `pre_cadastro_item_pro_hst`, criando ou alinhando colunas historicas antes da copia. A tela oferece a acao apenas para consolidados, mas a API nao valida esse estado. |
 
@@ -371,13 +377,17 @@ A listagem consulta o banco diretamente em `mod/compras/pre_cadastro_produtos_li
 
 Regras da listagem:
 
+- clicar no ID expande as variacoes sob demanda. Em caso de falha, fechar e reabrir a linha repete a consulta.
 - `consolidado = 0` aparece como `Nao consolidado` em cor de alerta e exibe `Consolidar` e `Editar`;
+- a consolidacao reaplica a validacao dos campos obrigatorios aos dados gravados e exige a referencia master. Se um registro antigo estiver incompleto, o aviso lista os campos pendentes para corrigir em `Editar`.
 - `consolidado = 1` aparece como `Consolidado` em verde e nao permite edicao;
 - o botao `Gerar compra` aparece apenas quando `consolidado = 1` e `compra = 0`;
 - o botao `Historico` aparece apenas quando `consolidado = 1` e possui tooltip `Move pre cadastro para historico`;
 - ao gerar compra, cada registro de `pre_cadastro_item` gera um pedido novo em `compras`;
 - cada registro de `pre_cadastro_item_pro` do item gera uma linha em `compras_itens`;
 - a consolidação grava cada variação em `produtos` com código, GTIN e código de barras seguindo a regra do cadastro de produtos. A geração de compra usa a referência gravada em `produtos.Distribuidora`;
+- a consolidacao usa o vinculo `cp_compras_itens_id` para localizar o pedido, o fornecedor e a referencia original do item e copiar as fotos das duas origens. A API ignora imagens vazias, valida o Base64 e o formato da imagem e exige uma referencia master de oito caracteres para receber fotos. O nome gerado usa origem, ID da foto de compra e extensao. A conferencia por referencia, origem e nome evita repetir a mesma foto de origem e preserva registros diferentes com conteudo identico. Falhas revertem a gravacao de produtos, fotos e status.
+- quando ha fotos, a API grava `Foto = 1` em `produtos_cab`, `produtos_cab_grade` e `produtos`. A resposta inclui o total de fotos novas em `created.fotos`, exibido no aviso da listagem.
 - `pre_cadastro_item_pro.referencia` e validada contra `produtos.Distribuidora`;
 - o numero de cada novo pedido e calculado por `MAX(Pedido) + 1` dentro do CD;
 - `compras_itens.Produto` recebe o `produtos.Codigo` localizado pela `Distribuidora`, para preservar a chave estrangeira;
@@ -490,6 +500,7 @@ Regras de status, localizacao e workflow:
 - pedido `Aprovado Aguardando Foto Fornecedor` nao permite edicao do pedido;
 - se `Aprovado Aguardando Foto Fornecedor` estiver em `KidStok`, o formulario pode exibir `Enviar Fornecedor`, que chama `enviar_proposta` para publicar novamente e devolver o pedido ao fornecedor;
 - aprovacao exige pedido publicado;
+- aprovar, enviar proposta ou publicar exige total diferente de R$ 0,00. A API verifica o total gravado nas acoes de aprovacao e envio e usa o total recalculado ao salvar um pedido publicado ou aprovado.
 - se a KidStok alterar preco, valor ou data de entrega em relacao ao pedido carregado, `Aprovar` e `Recusar` ficam bloqueados/ocultos; o caminho correto passa a ser `Enviar Proposta`;
 - ao salvar alteracoes locais de preco, valor ou data de entrega, o pedido e marcado como `Publicado = 0` para exigir nova proposta ao fornecedor;
 - aprovacao sem fotos do fornecedor envia e-mail e muda para `Aprovado Aguardando Foto Fornecedor`, `Localizacao = Fornecedor`, `Publicado = 1` e incrementa `Iteracao`;
@@ -672,8 +683,8 @@ Os processos executam transacao e, em MySQL, usam a trava compartilhada `allop_p
 - novas publicacoes geram codigo de oito posicoes a partir do maior codigo atual, com base 115000 quando vazio, e GTIN de quatorze posicoes;
 - codigo alternativo deve apontar para outra referencia consolidada com o mesmo tamanho/cor;
 - a consolidacao PHP nao executa `produtos_000_sp`, procedure com integracoes externas;
-- a consolidacao do pre-cadastro de Compras gera apenas cabecalho/grade pendentes; a publicacao por este modulo permite que as referencias passem a existir em `produtos.Distribuidora`, exigido para gerar compra;
-- fotos de Produtos ficam no banco principal, enquanto as fotos de pedidos de compra usam `db_fotos()`;
+- a consolidacao em Compras publica o cabecalho e a grade como consolidados e cria as referencias em `produtos.Distribuidora` na mesma operacao. A geracao de compra usa essas referencias diretamente. No MySQL, a numeracao de produtos usa a mesma trava da consolidacao e da importacao de Cadastros > Produtos.
+- a aba Fotos de Cadastros > Produtos consulta e grava `produtos_fotos` no banco principal. A copia feita na consolidacao em Compras usa `produtos_fotos` e `produtos_fotos_multi` no banco de fotos, conforme a secao 8.2.
 - os tres gatilhos `produtos_fotos_before_insert`, `produtos_fotos_before_update` e `produtos_fotos_before_delete` do dump chamam `sp_atualiza_data_alteracao_produtos_cab` sem prefixo de outro banco.
 
 #### Lotes de Precos e Agendamento
@@ -692,13 +703,14 @@ A execucao automatica depende de cron ou Agendador de Tarefas configurado no ser
 
 ## 7. Autenticacao, Sessao, Menu e Permissoes
 
-Sessao:
+#### Autenticacao e sessao
 
+- `login.php` envia `login` e `senha` por POST para `api/seguranca/auth.php`. A API procura o login em `seg_usuarios` e exige um usuario ativo. Retorna HTTP 422 para campos vazios e HTTP 401 para usuario inexistente, inativo ou senha invalida. No sucesso, retorna `redirect` para `dashboard.php` e a tela navega para esse endereco.
 - a sessao guarda `id`, `nome`, `login` e `perfil_id`;
 - paginas internas chamam `require_login()`;
 - APIs internas normalmente chamam `api_require_login()`;
 - `sx.php` usa uma sessao separada chamada `allop_sx`, apenas para token de formulario;
-- login aceita senha com hash e senha em texto puro legado;
+- a verificacao de senha usa `password_verify()` e mantem a comparacao com texto puro legado por `hash_equals()`.
 - novas senhas sao gravadas com `password_hash()`;
 - logout limpa `$_SESSION`, remove o cookie da sessao quando aplicavel e chama `session_destroy()`.
 
@@ -748,7 +760,7 @@ IDs de menu previstos pelo seed:
 
 ### 8.1 Banco Principal
 
-Na configuracao local conferida em 12/11/2026, `config/database.php` define `DB_NAME = allop_devel`. As copias locais `config/database devel.php` e `config/database producao.php` nao sao carregadas pelo fluxo normal da aplicacao. Nao existe seletor automatico de ambiente entre esses arquivos; `seed_produtos.php` permite escolher explicitamente um arquivo de `config/` via `--config`. As credenciais existem nos arquivos de configuracao, mas nao devem ser copiadas para novas documentacoes, commits ou mensagens.
+Na configuracao local conferida em 30/11/2026, `config/database.php` define `DB_NAME = allop_devel`. As copias locais `config/database devel.php` e `config/database producao.php` nao sao carregadas pelo fluxo normal da aplicacao. Nao existe seletor automatico de ambiente entre esses arquivos; `seed_produtos.php` permite escolher explicitamente um arquivo de `config/` via `--config`. As credenciais existem nos arquivos de configuracao, mas nao devem ser copiadas para novas documentacoes, commits ou mensagens.
 
 O cabecalho de `banco.sql` identifica a origem como `allop_devel`, com geracao em 21/09/2026 e servidor MySQL 5.7.35-log. O nome no dump nao comprova o schema ou os dados do banco ativo; esta revisao conferiu apenas os arquivos locais.
 
@@ -786,18 +798,19 @@ Essas triggers gravam snapshots em tabelas de log usando os dados antigos (`OLD`
 
 As tabelas de historico do pre-cadastro (`pre_cadastro_hst`, `pre_cadastro_item_hst` e `pre_cadastro_item_pro_hst`) sao criadas ou alinhadas pelo seed e pela API antes do processo de mover para historico.
 
+O dump define `cfop_propria` como `varchar(4) DEFAULT NULL` em `pre_cadastro_item` e `pre_cadastro_item_hst`. O script `scripts/cfop_propria_opcional.sql` ajusta essas duas colunas em bancos existentes que ainda exigem valor.
+
 O dump inclui `pre_cadastro.consolidado`, `pre_cadastro.compra` e `pre_cadastro_item.compra_nro`, mas nao inclui `compra_nro` em `pre_cadastro_item_pro`. O seed acrescenta essa coluna e tambem a garante no historico da grade; a API so preenche `pre_cadastro_item_pro.compra_nro` quando a coluna existe.
 
 ### 8.2 Banco de Fotos
 
-Na configuracao local conferida em 12/11/2026, `config/database.php` define `DB_FOTOS_NAME = allop_devel_fotos`. A configuracao ativa usa o banco principal `allop_devel` e o banco de fotos `allop_devel_fotos`. As copias de configuracao nao sao selecionadas automaticamente. Os nomes foram conferidos nos arquivos, sem conexao aos bancos nesta revisao.
+Na configuracao local conferida em 30/11/2026, `config/database.php` define `DB_FOTOS_NAME = allop_devel_fotos`.
 
-`banco_fotos.sql` contem duas tabelas:
+`cp_compras_fotos` e `cp_compras_fotos_ks` armazenam fotos de compra em Base64, com pedido, referencia do fornecedor, fornecedor e sequencia.
 
-- `cp_compras_fotos`;
-- `cp_compras_fotos_ks`.
+No banco de fotos, `produtos_fotos` guarda a referencia master de oito caracteres, o usuario e a data de inclusao. `produtos_fotos_multi` guarda cada imagem em Base64 puro, vinculada a mesma referencia. `Externo = 0` identifica fotos KidStok e `Externo = 1` identifica fotos do fornecedor. As duas tabelas constam em `banco_fotos.sql`.
 
-As tabelas tem estrutura equivalente para armazenar fotos em Base64, com campos de pedido, referencia do fornecedor, fornecedor, sequencia e foto.
+A consolidacao exige que `DB_HOST` e `DB_FOTOS_HOST` tenham o mesmo valor. Ela usa `db()` com nomes de tabelas qualificados pelo schema de fotos. A conta da conexao principal precisa de leitura nas duas tabelas de fotos de compra e leitura e insercao nas tabelas de destino. O dump declara as tabelas de fotos como InnoDB. Com tabelas transacionais nos dois schemas, a mesma transacao confirma ou reverte produtos, fotos e status. A manutencao de fotos diretamente no pedido usa `db_fotos()`.
 
 ## 9. Seed de Aplicacoes
 
@@ -904,7 +917,7 @@ Banco:
 
 - confirmar nomes e tipos no schema real antes de programar;
 - usar `db()` para dados principais;
-- usar `db_fotos()` para as fotos de compras em `cp_compras_fotos`/`cp_compras_fotos_ks`; as fotos do cadastro de Produtos ficam em `produtos_fotos` no banco principal e usam `db()`;
+- usar `db_fotos()` no fluxo de fotos de compras. A consolidacao usa `db()` e qualifica o schema de fotos para compartilhar a transacao. O cadastro de Produtos mantem seu fluxo de fotos em `produtos_fotos` no banco principal.
 - nao documentar credenciais;
 - evitar DDL em rotinas de aplicacao;
 - atualizar `banco.sql` e `banco_fotos.sql` quando uma mudanca de schema for aprovada;
@@ -943,7 +956,7 @@ Banco:
 8. **CSRF ausente ou parcial:** os formularios e acoes antigas nao possuem protecao uniforme. As gravacoes e processos de Cadastros > Produtos exigem POST e token CSRF de sessao. `sx.php` valida token proprio, mas continua fora da autenticacao principal.
 9. **Senha legada aceita:** o login aceita texto puro para compatibilidade.
 10. **DDL no seed:** `seed_aplicacoes.php` cria tabelas auxiliares e recria triggers; isso deve ser executado com backup.
-11. **Transacao entre bancos:** operacoes com fotos podem envolver banco principal e banco de fotos sem atomicidade distribuida real.
+11. **Transacoes de fotos.** O upload KidStok no pedido usa duas conexoes PDO e pode falhar entre os commits. A consolidacao do pre-cadastro usa uma transacao pela conexao principal, com acesso aos dois schemas no mesmo servidor.
 12. **Dependencias externas:** ViaCEP e Google Fonts sao dependencias externas atuais.
 13. **`ibge` opcional em Empresas:** a API detecta a coluna; se ausente, ignora a persistencia.
 14. **Referencias legadas parcialmente fora do dump:** o `banco.sql` atual inclui tabelas `tb*` legadas como `tbcest`, `tbcidades`, `tbfranqueados`, `tbprodutos`, `tbprodutosbarras`, `tbramoatividade`, `tbresponsaveis` e `tbresponsaveisadicionais`, mas ainda ha referencias historicas para nomes como `romaneios_tabela_preco`, `tbestados`, `tbgrupos`, `tbmarcas`, `tbmedidas` e `tbmodelos` que nao aparecem como tabelas base no dump.
@@ -1004,7 +1017,7 @@ A pasta `vendor/` pode ser recriada com Composer quando `composer.json` e `compo
 4. Importar `banco.sql` no banco principal.
 5. Criar o banco de fotos.
 6. Importar `banco_fotos.sql` no banco de fotos.
-7. Ajustar `config/database.php` com host, nome dos bancos, usuarios, senhas e charset do novo ambiente; alterar apenas as copias locais de configuracao nao muda as conexoes utilizadas.
+7. Ajustar host, nome dos bancos, usuarios, senhas e charset em `config/database.php`. Para consolidar pre-cadastros, configurar os dois schemas no mesmo servidor, com o mesmo valor para `DB_HOST` e `DB_FOTOS_HOST`, e conceder a conta do banco principal o acesso descrito na secao 8.2.
 8. Acessar `index.php` pelo navegador e validar se a tela de login carrega com CSS, JS e imagens.
 9. Executar `scripts/seed_aplicacoes.php` apenas apos backup ou em ambiente novo, para criar/atualizar menus, aplicacoes, permissoes, perfil Administrador e usuario administrador inicial.
 10. Entrar como administrador e trocar a senha inicial imediatamente pela tela `alterar_senha_admin.php` ou por fluxo administrativo equivalente.
@@ -1035,6 +1048,7 @@ Depois da instalacao:
 - abrir `mod/cadastros/produtos/produtos_lista.php?cadastro=produtos` e conferir submenu, filtros e paginacao;
 - validar parametros e dominios antes de gerar grade e consolidar produtos;
 - conferir upload de fotos em `produtos_fotos` no banco principal e as permissoes por acao;
+- consolidar um pre-cadastro de teste com fotos das duas origens e conferir as referencias publicadas, os indicadores de foto e os registros no schema de fotos. Em bancos existentes, conferir tambem as tabelas da grade de pre-cadastro e a nulabilidade de `cfop_propria`.
 - validar aplicacao/retorno de lotes com dados de teste, incluindo conflito de precos.
 
 ### 13.5 Pontos que Nao Devem Ser Inferidos
@@ -1071,9 +1085,11 @@ Checklist:
 - revisar console do navegador e log do PHP;
 - nao sobrescrever mudancas fora do escopo.
 
-Para alteracoes no modulo de Produtos, ha um teste HTTP existente:
+A suite HTTP cobre Cadastros > Produtos e o pre-cadastro de Compras.
 
-Em 12/11/2026, antes do commit, `python tests/produtos_http_test.py` passou com 216 verificacoes HTTP em fixture SQLite; a sintaxe dos arquivos PHP e JavaScript envolvidos tambem foi validada. As demais contagens e capturas mencionadas nesta secao sao registros de execucoes anteriores; os testes de navegador nao foram refeitos nessa data. As suites cobrem Produtos; nao ha suite especifica de configuracoes de e-mail ou SMTP em `tests/`.
+Em 30/11/2026, a suite passou com 232 verificacoes HTTP em fixture SQLite. As execucoes de 26/11/2026 e 12/11/2026 registraram 225 e 216 verificacoes, respectivamente. Os casos de pre-cadastro cobrem a consulta de variacoes e a consolidacao, incluindo codigos de produto, GTIN, historico de precos, rejeicao de referencias duplicadas e rollback em falha de gravacao.
+
+A suite cobre validacao na inclusao e na edicao, preservacao de zeros e dos campos opcionais, correcao de um registro antigo, gravacao de fotos das duas origens pelo item do pedido e reversao de produtos e fotos quando uma gravacao falha. Os cenarios de fotos conferem que registros distintos com conteudo identico sao preservados e que os indicadores de foto sao atualizados.
 
 ```powershell
 python tests/produtos_http_test.py
@@ -1095,15 +1111,15 @@ Os padroes tributarios do pre-cadastro possuem teste isolado:
 php tests/pre_cadastro_tributos_test.php
 ```
 
-Executado em 12/11/2026 com 32 verificacoes em SQLite em memoria, sem carregar a configuracao de banco. Confere ordem dos parametros, mapeamento, descricoes, zeros iniciais, preservacao de valores salvos/zero, preenchimento de campos vazios e ausencia de parametros.
+Executado em 30/11/2026 com 32 verificacoes em SQLite em memoria. Confere ordem dos parametros, mapeamento, descricoes, zeros iniciais, preservacao de valores salvos, incluindo zero, preenchimento de campos vazios e ausencia de parametros.
 
-Para a galeria e exibicao dos tributos na interface, o teste usa APIs ficticias e bloqueia o acesso a banco na copia temporaria:
+O teste da interface de pre-cadastro usa APIs simuladas e bloqueia o acesso a banco na copia temporaria.
 
 ```powershell
 node tests/pre_cadastro_fotos_browser_test.mjs
 ```
 
-Requer PHP CLI, Node.js com `WebSocket` global e Chrome no caminho Windows usado pelos demais testes de interface. Foi executado em 12/11/2026: checkbox marcado, carga sob demanda, selecao por item/origem, ampliacao, recarga preservando edicoes, estado vazio, erro parcial e layout mobile. Salva `pre-cadastro-desktop.png` e `pre-cadastro-mobile.png` na fixture temporaria. Nao testa um provedor real de IA; a integracao ainda nao foi definida.
+Requer PHP CLI, Node.js com `WebSocket` global e Chrome no caminho Windows usado pelos demais testes de interface. Em 30/11/2026, passou nos cenarios de checkbox marcado, carregamento de fotos sob demanda, selecao por item e origem, ampliacao, recarga preservando edicoes, estado vazio, erro parcial e layout mobile. Tambem validou a preservacao dos dados e variacoes apos erros locais e da API, a gravacao apos correcao, o foco na categoria ou no R3, a nova tentativa de carregar variacoes na listagem e a exibicao do total de fotos na consolidacao. Salva `pre-cadastro-desktop.png` e `pre-cadastro-mobile.png` na fixture temporaria.
 
 Para o cadastro de Produtos com accordion e cinco abas:
 

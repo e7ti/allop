@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'allop-pre-cadastro-test-'));
-for (const name of ['config/app.php', 'includes/auth.php', 'includes/layout.php',
+for (const name of ['config/app.php', 'includes/auth.php', 'includes/layout.php', 'includes/pre_cadastro_validacao.php',
     'mod/compras/pre_cadastro_produtos_form.php', 'mod/compras/pre_cadastro_produtos_lista.php']) {
     const target = path.join(fixture, name);
     await fs.mkdir(path.dirname(target), { recursive: true });
@@ -52,7 +52,10 @@ const product = { tamanho: '01', tamanho_origem: 'P', cor: '01', cor_origem: 'Az
 const items = ['REF-A', 'REF-B', 'SEM-FOTO', 'ERRO-PARCIAL'].map((reference, index) => ({
     cp_compras_itens_id: index + 1, referencia_fornecedor: reference, r1: 'AA', r2: 'BB', r3: '000' + index,
     descricao: 'Produto ficticio ' + index, agrupar_cores_duplicadas: 'S',
-    origem: '0', origem_text: '0 - Nacional', cfop: '6102', cfop_text: '6102 - Venda',
+    codigo_fornecdor: reference, composicao: '100% algodão', Unidade: 'PC', ncm: '61046300',
+    colecao_id: 37, linha: 1, Grupo: 'INFANTIL', grupo_categoria: 'CAMISETA',
+    composicao_id: 6, caracteristica_id: 3, genero_id: 1, estilo: 0,
+    origem: 0, origem_text: '0 - Nacional', cfop: '6102', cfop_text: '6102 - Venda',
     cst_icms: '000', cst_icms_text: '000 - ICMS', cst_pis: '01', cst_pis_text: '01 - PIS',
     cst_cofins: '02', cst_cofins_text: '02 - COFINS', cst_ipi: '53', cst_ipi_text: '53 - IPI',
     aliquota_icms: 0, reducao_icms: 12.5, aliquota_pis: 1.65, aliquota_cofins: 7.6, aliquota_ipi: 0,
@@ -88,12 +91,15 @@ if ($action === 'preview' && ($_GET['pedido_id'] ?? '') === '124') {
         ] : [];
         echo json_encode(['success'=>true, 'products'=>$products]);
     }
+} elseif ($action === 'consolidate') {
+    file_put_contents(__DIR__.'/../../consolidate.log', $_SERVER['REQUEST_METHOD'].' '.($_POST['id'] ?? ''));
+    echo json_encode(['success'=>true, 'created'=>['produtos_cab'=>1, 'produtos_cab_grade'=>2, 'fotos'=>3]]);
 } elseif ($action === 'save') {
     $groups = json_decode($_POST['groups_json'], true);
     file_put_contents(__DIR__.'/../../save-payload.json', $_POST['groups_json']);
-    if (strlen($groups[0]['items'][0]['r3']) !== 4) {
+    if ($groups[0]['items'][0]['r3'] === '1230') {
         http_response_code(422);
-        echo json_encode(['success'=>false, 'message'=>'Corrija as inconsistencias.', 'errors'=>['R3 deve conter exatamente 4 numeros.']]);
+        echo json_encode(['success'=>false, 'message'=>'Corrija as inconsistencias.', 'errors'=>['Referência master já existe.']]);
     } else {
         echo json_encode(['success'=>true, 'message'=>'Pre-cadastro gerado com sucesso.', 'created'=>['pre_cadastro_ids'=>[1], 'items'=>4, 'products'=>5]]);
     }
@@ -221,13 +227,18 @@ try {
         item.querySelector('[data-field=descricao]').value = '';
         item.querySelector('[data-field=descricao_complementar]').value = 'Dados preservados';
         item.querySelector('[data-field=r3]').value = '12';
+        item.querySelector('[data-field=linha]').value = '';
+        item.querySelector('[data-field=genero_id]').value = '';
+        item.querySelector('[data-field=aliquota_ipi]').value = '';
         for (const field of ['preco_cheio', 'setor_laranja']) {
             item.querySelector('[data-product-index="0"][data-field="' + field + '"]').parentElement.querySelector('input[type=checkbox]').click();
         }
         document.querySelector('#btn-pre-cadastro-save').click();
     })()`);
-    async function closeSaveAlert(message) {
-        await waitFor(`document.querySelector('#app-ok-alert-modal.show .modal-body')?.textContent.includes(${JSON.stringify(message)})`);
+    async function closeSaveAlert(...messages) {
+        for (const message of messages) {
+            await waitFor(`document.querySelector('#app-ok-alert-modal.show .modal-body')?.textContent.includes(${JSON.stringify(message)})`);
+        }
         await waitFor("!bootstrap.Modal.getInstance(document.querySelector('#app-ok-alert-modal'))._isTransitioning");
         await evaluate("document.querySelector('#app-ok-alert-modal .modal-footer button').click()");
         await waitFor("!document.querySelector('#app-ok-alert-modal') || document.querySelector('#app-ok-alert-modal').getAttribute('aria-hidden') === 'true'");
@@ -242,12 +253,19 @@ try {
             .map(control => control.parentElement.querySelector('input[type=checkbox]').checked)`), [true, false]);
     }
     const savePayloadPath = path.join(fixture, 'save-payload.json');
-    await closeSaveAlert('Preencha os campos obrigatórios');
+    await closeSaveAlert('Revise os campos obrigatórios', '4 números', 'informe Linha', 'informe Gênero', 'informe Alíquota IPI');
     await assertDraftPreserved();
     await assert.rejects(fs.access(savePayloadPath), { code: 'ENOENT' });
 
-    await evaluate("document.querySelector('[data-field=descricao]').value = 'Descrição corrigida'; document.querySelector('#btn-pre-cadastro-save').click()");
-    await closeSaveAlert('R3 deve conter exatamente 4 numeros.');
+    await evaluate(`(() => {
+        const item = document.querySelector('#pre-cadastro-item-0-0-collapse');
+        const corrected = { descricao: 'Descrição corrigida', r3: '1230', linha: '1', genero_id: '1', aliquota_ipi: '0' };
+        for (const [field, value] of Object.entries(corrected)) {
+            item.querySelector('[data-field="' + field + '"]').value = value;
+        }
+        document.querySelector('#btn-pre-cadastro-save').click();
+    })()`);
+    await closeSaveAlert('Referência master já existe.');
     await assertDraftPreserved();
     assert.equal(await evaluate("document.querySelector('[data-field=descricao]').value"), 'Descrição corrigida');
     const rejectedProducts = JSON.parse(await fs.readFile(savePayloadPath, 'utf8'))[0].items[0].products;
@@ -265,6 +283,10 @@ try {
     await waitFor(`location.href === ${JSON.stringify(formUrl)}`);
     const savedItem = JSON.parse(await fs.readFile(savePayloadPath, 'utf8'))[0].items[0];
     assert.equal(savedItem.descricao_complementar, 'Dados preservados');
+    assert.equal(savedItem.cfop_propria, '');
+    assert.equal(savedItem.origem, '0');
+    assert.equal(savedItem.estilo, '0');
+    assert.equal(savedItem.aliquota_ipi, '0');
     assert.deepEqual(savedItem.products.map(product => [product.cor, product.qtde, product.preco_cheio, product.setor_laranja]),
         [['01', 2, 'S', 'S'], ['02', 2, 'N', 'N']]);
 
@@ -304,11 +326,19 @@ try {
     assert.equal(await evaluate("document.querySelectorAll('#pre-cadastro-lista-detalhe-1 tbody tr').length"), 2);
     assert.deepEqual((await fs.readFile(listLog, 'utf8')).trim().split(/\r?\n/), ['1', '2', '2']);
 
+    assert.equal(await evaluate("document.querySelector('.btn-pre-cadastro-gravar-fotos')"), null);
+    await evaluate("document.querySelector('.btn-pre-cadastro-consolidar').click()");
+    await waitFor("document.querySelector('#app-confirm-modal.show') && !bootstrap.Modal.getInstance(document.querySelector('#app-confirm-modal'))._isTransitioning");
+    await evaluate("document.querySelector('#app-confirm-yes').click()");
+    await closeSaveAlert('Fotos: 3');
+    assert.equal(await fs.readFile(path.join(fixture, 'consolidate.log'), 'utf8'), 'POST 1');
+
     assert.deepEqual(errors, [], 'Erros JavaScript.');
     console.log('PASS: checkbox padrao, fotos sob demanda, selecao por item/origem, ampliacao, recarga sem perder edicoes, estado vazio, erro parcial e layout mobile.');
     console.log('PASS: dados e variacoes preservados apos validacoes local e da API, com gravacao apos corrigir os campos.');
     console.log('PASS: foco na categoria vazia ou no R3 ao abrir um item.');
     console.log('PASS: accordion da lista carrega as variacoes sob demanda e permite tentar novamente apos erro.');
+    console.log('PASS: a consolidacao informa quantas fotos foram gravadas.');
     console.log('Fixture e capturas:', fixture);
 } finally {
     if (ws) ws.close();

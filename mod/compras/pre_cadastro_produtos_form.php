@@ -7,6 +7,7 @@ $aplicacao_nome = "pre_cadastro_produtos_form.php";
 $aplicacao_descricao = "Cria e grava pre-cadastro de produtos a partir de pedidos de compra.";
 
 require_once __DIR__ . '/../../includes/layout.php';
+require_once __DIR__ . '/../../includes/pre_cadastro_validacao.php';
 require_login();
 $preCadastroId = (int) ($_GET['id'] ?? 0);
 $pedidoId = (int) ($_GET['pedido_id'] ?? 0);
@@ -171,7 +172,9 @@ window.preCadastroProdutosConfig = {
     api: '../../api/compras/pre_cadastro_produtos.php',
     photosApi: '../../api/compras/cp_compras.php',
     preCadastroId: <?= $preCadastroId ?>,
-    pedidoId: <?= $pedidoId ?>
+    pedidoId: <?= $pedidoId ?>,
+    requiredItemFields: <?= json_encode(PC_CAMPOS_OBRIGATORIOS_ITEM, JSON_UNESCAPED_UNICODE) ?>,
+    decimalItemFields: <?= json_encode(PC_CAMPOS_DECIMAIS_ITEM) ?>
 };
 </script>
 <script defer src="<?= app_url('assets/js/pre_cadastro_fotos.js') ?>"></script>

@@ -1333,7 +1333,8 @@ function initPreCadastroProdutosLista() {
                 const created = response.created || {};
                 appOkAlert((response.message || 'Pre-cadastro consolidado.') +
                     '\nProdutos: ' + (created.produtos_cab || 0) +
-                    '\nGrade: ' + (created.produtos_cab_grade || 0), 'Pre Cadastro Produtos', function () {
+                    '\nGrade: ' + (created.produtos_cab_grade || 0) +
+                    '\nFotos: ' + (created.fotos || 0), 'Pre Cadastro Produtos', function () {
                     window.location.reload();
                 });
             }, 'json').fail(function (xhr) {
@@ -1569,14 +1570,14 @@ function renderPreCadastroItem(item, groupIndex, itemIndex) {
         preCadastroInput(path, 'composicao', 'Composição texto', item.composicao || '', 'col-12 col-md-3', 'text') +
         preCadastroSelect(path, 'Unidade', 'Unidade', 'medidas', item.Unidade || 'PC', item.Unidade_text || 'PC - Peça', 'col-12 col-md-2') +
         preCadastroSelect(path, 'ncm', 'NCM', 'ncm', item.ncm || '', item.ncm_text || '', 'col-12 col-md-4') +
-        preCadastroSelect(path, 'colecao_id', 'Coleção', 'colecoes', item.colecao_id || '', item.colecao_id_text || '', 'col-12 col-md-3') +
-        preCadastroSelect(path, 'linha', 'Linha', 'linhas', item.linha || '', item.linha_text || '', 'col-12 col-md-3') +
+        preCadastroSelect(path, 'colecao_id', 'Coleção', 'colecoes', item.colecao_id ?? '', item.colecao_id_text || '', 'col-12 col-md-3') +
+        preCadastroSelect(path, 'linha', 'Linha', 'linhas', item.linha ?? '', item.linha_text || '', 'col-12 col-md-3') +
         preCadastroSelect(path, 'Grupo', 'Grupo', 'grupos', item.Grupo || '', item.Grupo_text || '', 'col-12 col-md-3') +
         preCadastroSelect(path, 'grupo_categoria', 'Grupo/Categoria', 'subgrupos', item.grupo_categoria || '', item.grupo_categoria_text || '', 'col-12 col-md-3') +
-        preCadastroSelect(path, 'composicao_id', 'Composição', 'composicoes', item.composicao_id || '', item.composicao_id_text || '', 'col-12 col-md-3') +
-        preCadastroSelect(path, 'caracteristica_id', 'Característica', 'caracteristicas', item.caracteristica_id || '', item.caracteristica_id_text || '', 'col-12 col-md-3') +
-        preCadastroSelect(path, 'genero_id', 'Gênero', 'generos', item.genero_id || '', item.genero_id_text || '', 'col-12 col-md-3') +
-        preCadastroSelect(path, 'estilo', 'Estilo', 'estilos', item.estilo || '', item.estilo_text || '', 'col-12 col-md-3') +
+        preCadastroSelect(path, 'composicao_id', 'Composição', 'composicoes', item.composicao_id ?? '', item.composicao_id_text || '', 'col-12 col-md-3') +
+        preCadastroSelect(path, 'caracteristica_id', 'Característica', 'caracteristicas', item.caracteristica_id ?? '', item.caracteristica_id_text || '', 'col-12 col-md-3') +
+        preCadastroSelect(path, 'genero_id', 'Gênero', 'generos', item.genero_id ?? '', item.genero_id_text || '', 'col-12 col-md-3') +
+        preCadastroSelect(path, 'estilo', 'Estilo', 'estilos', item.estilo ?? '', item.estilo_text || '', 'col-12 col-md-3') +
         preCadastroSimNaoSelect(path, 'agrupar_cores_duplicadas', 'Somar tamanho/cor duplicado', item.agrupar_cores_duplicadas ?? 'S', 'col-12 col-md-3') +
         preCadastroSimNaoSelect(path, 'preco_cheio', 'Preço cheio', item.preco_cheio || 'N', 'col-12 col-md-3') +
         preCadastroSimNaoSelect(path, 'setor_laranja', 'Setor laranja', item.setor_laranja || 'N', 'col-12 col-md-3') +
@@ -1584,18 +1585,18 @@ function renderPreCadastroItem(item, groupIndex, itemIndex) {
         '</div>' +
         '<div class="tab-pane fade" id="' + tributosTabId + '" role="tabpanel" aria-labelledby="' + tributosTabId + '-tab">' +
         '<div class="row g-3">' +
-        preCadastroSelect(path, 'origem', 'Origem', 'origens', item.origem || '', item.origem_text || '', 'col-12 col-md-2') +
+        preCadastroSelect(path, 'origem', 'Origem', 'origens', item.origem ?? '', item.origem_text || '', 'col-12 col-md-2') +
         preCadastroSelect(path, 'cst_icms', 'CST ICMS', 'st_icms', item.cst_icms || '', item.cst_icms_text || '', 'col-12 col-md-2') +
         preCadastroSelect(path, 'cst_pis', 'CST PIS', 'st_pis', item.cst_pis || '', item.cst_pis_text || '', 'col-12 col-md-2') +
         preCadastroSelect(path, 'cst_cofins', 'CST COFINS', 'st_cofins', item.cst_cofins || '', item.cst_cofins_text || '', 'col-12 col-md-2') +
         preCadastroSelect(path, 'cst_ipi', 'CST IPI', 'st_ipi', item.cst_ipi || '', item.cst_ipi_text || '', 'col-12 col-md-2') +
         preCadastroSelect(path, 'cfop', 'CFOP', 'cfops', item.cfop || '', item.cfop_text || '', 'col-12 col-md-2') +
         preCadastroSelect(path, 'cfop_propria', 'CFOP própria', 'cfops', item.cfop_propria || '', item.cfop_propria_text || '', 'col-12 col-md-2') +
-        preCadastroInput(path, 'aliquota_icms', 'Alíquota ICMS', item.aliquota_icms || 0, 'col-12 col-md-2', 'number') +
-        preCadastroInput(path, 'reducao_icms', 'Redução ICMS', item.reducao_icms || 0, 'col-12 col-md-2', 'number') +
-        preCadastroInput(path, 'aliquota_pis', 'Alíquota PIS', item.aliquota_pis || 0, 'col-12 col-md-2', 'number') +
-        preCadastroInput(path, 'aliquota_cofins', 'Alíquota COFINS', item.aliquota_cofins || 0, 'col-12 col-md-2', 'number') +
-        preCadastroInput(path, 'aliquota_ipi', 'Alíquota IPI', item.aliquota_ipi || 0, 'col-12 col-md-2', 'number') +
+        preCadastroInput(path, 'aliquota_icms', 'Alíquota ICMS', item.aliquota_icms ?? '', 'col-12 col-md-2', 'number') +
+        preCadastroInput(path, 'reducao_icms', 'Redução ICMS', item.reducao_icms ?? '', 'col-12 col-md-2', 'number') +
+        preCadastroInput(path, 'aliquota_pis', 'Alíquota PIS', item.aliquota_pis ?? '', 'col-12 col-md-2', 'number') +
+        preCadastroInput(path, 'aliquota_cofins', 'Alíquota COFINS', item.aliquota_cofins ?? '', 'col-12 col-md-2', 'number') +
+        preCadastroInput(path, 'aliquota_ipi', 'Alíquota IPI', item.aliquota_ipi ?? '', 'col-12 col-md-2', 'number') +
         '</div>' +
         '</div>' +
         '<div class="tab-pane fade" id="' + fotosTabId + '" role="tabpanel" aria-labelledby="' + fotosTabId + '-tab">' +
@@ -1724,14 +1725,17 @@ function preCadastroInput(path, field, label, value, colClass, type, readonly) {
     const r3Attrs = field === 'r3' ? ' inputmode="numeric" pattern="[0-9]{4}" maxlength="4"' : '';
     const highlightClass = field === 'r3' ? ' pre-cadastro-r3-wrap' : '';
     const inputClass = field === 'r3' ? ' pre-cadastro-r3-input' : '';
-    const input = '<input class="form-control pre-cadastro-field' + inputClass + '" data-field="' + field + '" type="' + (type || 'text') + '" value="' + escapeAttr(value) + '"' + r3Attrs + (readonly ? ' readonly' : '') + ' ' + path + '>';
+    const numericAttrs = type === 'number' ? ' step="any"' : '';
+    const required = window.preCadastroProdutosConfig.requiredItemFields[field] ? ' required' : '';
+    const input = '<input class="form-control pre-cadastro-field' + inputClass + '" data-field="' + field + '" type="' + (type || 'text') + '" value="' + escapeAttr(value) + '"' + r3Attrs + numericAttrs + required + (readonly ? ' readonly' : '') + ' ' + path + '>';
     return '<div class="' + colClass + highlightClass + '"><label class="form-label">' + label + '</label>' + input + '</div>';
 }
 
 function preCadastroSelect(path, field, label, type, value, text, colClass) {
-    const selected = value ? '<option value="' + escapeAttr(value) + '" selected>' + escapeHtml(text || value) + '</option>' : '';
+    const selected = String(value ?? '').trim() !== '' ? '<option value="' + escapeAttr(value) + '" selected>' + escapeHtml(text || value) + '</option>' : '';
+    const required = window.preCadastroProdutosConfig.requiredItemFields[field] ? ' required' : '';
     const html = (label ? '<label class="form-label">' + label + '</label>' : '') +
-        '<select class="form-select pre-cadastro-field pre-cadastro-select" data-field="' + field + '" data-type="' + type + '" ' + path + '>' +
+        '<select class="form-select pre-cadastro-field pre-cadastro-select" data-field="' + field + '" data-type="' + type + '"' + required + ' ' + path + '>' +
         selected +
         '</select>';
     return colClass ? '<div class="' + colClass + '">' + html + '</div>' : html;
@@ -2108,9 +2112,9 @@ function savePreCadastroProdutos() {
 
     syncPreCadastroFields();
     recalcPreCadastroReferences();
-    const missing = preCadastroMissingFields();
-    if (missing.length) {
-        appOkAlert('Preencha os campos obrigatórios antes de gravar:\n' + missing.slice(0, 10).join('\n'), appAlertTitle('warning'));
+    const errors = preCadastroValidationErrors();
+    if (errors.length) {
+        appOkAlert('Revise os campos obrigatórios antes de gravar:\n' + errors.join('\n'), appAlertTitle('warning'));
         return;
     }
     $('#btn-pre-cadastro-save').prop('disabled', true);
@@ -2134,7 +2138,7 @@ function savePreCadastroProdutos() {
     }, 'json').fail(function (xhr) {
         const errors = xhr.responseJSON?.errors || [];
         appOkAlert((xhr.responseJSON?.message || 'Não foi possível gravar o pré-cadastro.') +
-            (errors.length ? '\n' + errors.slice(0, 12).join('\n') : ''), appAlertTitle('danger'));
+            (errors.length ? '\n' + errors.join('\n') : ''), appAlertTitle('danger'));
         $('#btn-pre-cadastro-save').prop('disabled', false);
     });
 }
@@ -2145,26 +2149,38 @@ function syncPreCadastroFields() {
     });
 }
 
-function preCadastroMissingFields() {
-    const missing = [];
+function preCadastroValidationErrors() {
+    const errors = [];
+    const { requiredItemFields, decimalItemFields } = window.preCadastroProdutosConfig;
     preCadastroGroups.forEach(function (group, groupIndex) {
+        if (!group.items?.length) {
+            errors.push('Grupo ' + (groupIndex + 1) + ': informe ao menos um item.');
+        }
         (group.items || []).forEach(function (item, itemIndex) {
             const label = 'Grupo ' + (groupIndex + 1) + ', item ' + (itemIndex + 1);
-            ['r2', 'r3', 'descricao', 'Unidade', 'cfop', 'cst_icms', 'cst_pis', 'cst_cofins', 'cst_ipi'].forEach(function (field) {
-                if (!String(item[field] || '').trim()) {
-                    missing.push(label + ': ' + field);
+            Object.entries(requiredItemFields).forEach(function ([field, fieldLabel]) {
+                const value = String(item[field] ?? '').trim();
+                if (value === '') {
+                    errors.push(label + ': informe ' + fieldLabel + '.');
+                } else if (field === 'r3' && !/^[0-9]{4}$/.test(value)) {
+                    errors.push(label + ': R3 deve conter exatamente 4 números.');
+                } else if (decimalItemFields.includes(field) && !/^[+-]?(?:[0-9]+(?:[.,][0-9]+)?|[.,][0-9]+)$/.test(value)) {
+                    errors.push(label + ': informe um número válido em ' + fieldLabel + '.');
                 }
             });
+            if (!item.products?.length) {
+                errors.push(label + ': informe ao menos uma variação.');
+            }
             (item.products || []).forEach(function (product, productIndex) {
                 ['tamanho', 'cor'].forEach(function (field) {
-                    if (!String(product[field] || '').trim()) {
-                        missing.push(label + ', produto ' + (productIndex + 1) + ': ' + field);
+                    if (!String(product[field] ?? '').trim()) {
+                        errors.push(label + ', produto ' + (productIndex + 1) + ': informe ' + field + '.');
                     }
                 });
             });
         });
     });
-    return missing;
+    return errors;
 }
 
 function initCpComprasForm() {

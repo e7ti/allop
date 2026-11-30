@@ -8,6 +8,7 @@ $aplicacao_descricao = "API para gerar pre-cadastro de produtos a partir de pedi
 
 require_once __DIR__ . '/../bootstrap.php';
 require_once __DIR__ . '/../../includes/pre_cadastro_tributos.php';
+require_once __DIR__ . '/../../includes/pre_cadastro_validacao.php';
 require_once __DIR__ . '/../../includes/produtos_workflow.php';
 api_require_login();
 
@@ -904,9 +905,54 @@ function pc_aggregate_duplicate_products(array &$groups): void
     unset($group);
 }
 
-function pc_validate_payload(array $groups, int $excludePreCadastroId = 0): array
+function pc_required_value(array $row, string $field, string $label, array &$errors, string $prefix): string
+{
+    $value = $row[$field] ?? null;
+    $text = is_string($value) || is_int($value) || is_float($value) ? pc_trim($value) : '';
+    if ($text === '') {
+        $errors[] = "$prefix: informe $label.";
+    }
+    return $text;
+}
+
+function pc_validate_item_fields(array $item, array &$errors, string $prefix): void
+{
+    foreach (PC_CAMPOS_OBRIGATORIOS_ITEM as $field => $label) {
+        $value = pc_required_value($item, $field, $label, $errors, $prefix);
+        if ($value === '') {
+            continue;
+        }
+        if ($field === 'r3' && !preg_match('/\A[0-9]{4}\z/', $value)) {
+            $errors[] = "$prefix: R3 deve conter exatamente 4 números.";
+        } elseif (in_array($field, PC_CAMPOS_DECIMAIS_ITEM, true)
+            && !preg_match('/\A[+-]?(?:[0-9]+(?:[.,][0-9]+)?|[.,][0-9]+)\z/', $value)) {
+            $errors[] = "$prefix: informe um número válido em $label.";
+        }
+    }
+}
+
+function pc_validate_and_prepare_payload(array &$groups, int $excludePreCadastroId = 0): array
 {
     $errors = [];
+    foreach ($groups as $gIndex => $group) {
+        $label = 'Grupo ' . ($gIndex + 1);
+        if (empty($group['items'])) {
+            $errors[] = "$label: informe ao menos um item.";
+        }
+        foreach (($group['items'] ?? []) as $iIndex => $item) {
+            $itemLabel = $label . ', item ' . ($iIndex + 1) . ' (' . pc_trim($item['referencia_fornecedor'] ?? '') . ')';
+            pc_validate_item_fields($item, $errors, $itemLabel);
+            if (empty($item['products'])) {
+                $errors[] = "$itemLabel: informe ao menos uma variação.";
+            }
+        }
+    }
+    if ($errors) {
+        return $errors;
+    }
+
+    pc_normalize_groups_categories($groups);
+    pc_aggregate_duplicate_products($groups);
     $payloadRefs = [];
     $pedidoStmt = db()->prepare("SELECT status_id FROM cp_compras WHERE id = :id LIMIT 1");
     foreach ($groups as $gIndex => $group) {
@@ -930,16 +976,8 @@ function pc_validate_payload(array $groups, int $excludePreCadastroId = 0): arra
         }
         foreach (($group['items'] ?? []) as $iIndex => $item) {
             $itemLabel = $label . ', item ' . ($iIndex + 1) . ' (' . pc_trim($item['referencia_fornecedor'] ?? '') . ')';
-            foreach (['r2', 'r3', 'descricao', 'Unidade', 'cfop', 'cst_icms', 'cst_pis', 'cst_cofins', 'cst_ipi'] as $field) {
-                if (pc_trim($item[$field] ?? '') === '') {
-                    $errors[] = "$itemLabel: informe $field.";
-                }
-            }
             if (pc_trim($item['r2'] ?? '') !== '' && !pc_exists('produtos_categorias', 'Codigo', $item['r2'])) {
                 $errors[] = "$itemLabel: categoria R2 invalida.";
-            }
-            if (pc_trim($item['r3'] ?? '') !== '' && !preg_match('/^\d{4}$/', pc_trim($item['r3']))) {
-                $errors[] = "$itemLabel: R3 deve conter exatamente 4 numeros.";
             }
             $refMaster = pc_trim($item['r1'] ?? '') . pc_trim($item['r2'] ?? '') . pc_trim($item['r3'] ?? '');
             if (strlen($refMaster) > 8) {
@@ -994,18 +1032,7 @@ function pc_normalize_groups_categories(array &$groups): void
 
 function pc_insert_all(array $groups): array
 {
-    pc_normalize_groups_categories($groups);
-    pc_aggregate_duplicate_products($groups);
-
-    $tributos = pc_tributos_padrao(db());
-    foreach ($groups as &$group) {
-        foreach ($group['items'] as $index => $item) {
-            $group['items'][$index] = pc_tributos_com_padrao($item, $tributos);
-        }
-    }
-    unset($group);
-
-    $errors = pc_validate_payload($groups);
+    $errors = pc_validate_and_prepare_payload($groups);
     if ($errors) {
         api_response(false, ['message' => 'Corrija as inconsistencias antes de gravar.', 'errors' => $errors], 422);
     }
@@ -1077,23 +1104,23 @@ function pc_insert_all(array $groups): array
                     'pre_cadastro_id' => $preCadastroId,
                     'cp_compras_itens_id' => (int) $item['cp_compras_itens_id'],
                     'referencia_fornecedor' => pc_trim($item['referencia_fornecedor']),
-                    'r1' => pc_trim($item['r1']) ?: null,
-                    'r2' => pc_trim($item['r2']) ?: null,
-                    'r3' => pc_trim($item['r3']) ?: null,
+                    'r1' => pc_trim($item['r1']),
+                    'r2' => pc_trim($item['r2']),
+                    'r3' => pc_trim($item['r3']),
                     'referencia_master' => $refMaster,
                     'codigo_fornecdor' => pc_trim($item['codigo_fornecdor'] ?? $item['referencia_fornecedor']),
                     'composicao' => pc_trim($item['composicao'] ?? ''),
-                    'colecao_id' => pc_trim($item['colecao_id'] ?? '') ?: null,
-                    'linha' => pc_trim($item['linha'] ?? '') ?: null,
+                    'colecao_id' => pc_trim($item['colecao_id']),
+                    'linha' => pc_trim($item['linha']),
                     'peso' => pc_decimal($item['peso'] ?? 0),
                     'descricao' => pc_trim($item['descricao']),
                     'descricao_complementar' => pc_trim($item['descricao_complementar'] ?? ''),
                     'Unidade' => pc_trim($item['Unidade'] ?? 'PC'),
-                    'Grupo' => pc_trim($item['Grupo'] ?? '') ?: null,
-                    'grupo_categoria' => pc_trim($item['grupo_categoria'] ?? '') ?: null,
-                    'genero_id' => pc_trim($item['genero_id'] ?? '') ?: null,
-                    'composicao_id' => pc_trim($item['composicao_id'] ?? '') ?: null,
-                    'caracteristica_id' => pc_trim($item['caracteristica_id'] ?? '') ?: null,
+                    'Grupo' => pc_trim($item['Grupo']),
+                    'grupo_categoria' => pc_trim($item['grupo_categoria']),
+                    'genero_id' => pc_trim($item['genero_id']),
+                    'composicao_id' => pc_trim($item['composicao_id']),
+                    'caracteristica_id' => pc_trim($item['caracteristica_id']),
                     'setor_laranja' => pc_trim($item['setor_laranja'] ?? 'N') ?: 'N',
                     'preco_cheio' => pc_trim($item['preco_cheio'] ?? 'N') ?: 'N',
                     'encomenda' => pc_trim($item['encomenda'] ?? 'N') ?: 'N',
@@ -1101,7 +1128,7 @@ function pc_insert_all(array $groups): array
                     'preco_compra' => pc_decimal($item['preco_compra'] ?? 0),
                     'preco_compra_tabela' => pc_decimal($item['preco_compra_tabela'] ?? 0),
                     'preco_venda_tabela' => pc_decimal($item['preco_venda_tabela'] ?? 0),
-                    'ncm' => pc_trim($item['ncm'] ?? '') ?: null,
+                    'ncm' => pc_trim($item['ncm']),
                     'origem' => pc_null_if_empty($item['origem'] ?? ''),
                     'cst_icms' => pc_trim($item['cst_icms']),
                     'aliquota_icms' => pc_decimal($item['aliquota_icms'] ?? 0),
@@ -1155,9 +1182,7 @@ function pc_update_all(int $preCadastroId, array $groups): array
         api_response(false, ['message' => 'Pre-cadastro consolidado nao pode ser editado.'], 422);
     }
 
-    pc_normalize_groups_categories($groups);
-    pc_aggregate_duplicate_products($groups);
-    $errors = pc_validate_payload($groups, $preCadastroId);
+    $errors = pc_validate_and_prepare_payload($groups, $preCadastroId);
     if ($errors) {
         api_response(false, ['message' => 'Corrija as inconsistencias antes de gravar.', 'errors' => $errors], 422);
     }
@@ -1258,23 +1283,23 @@ function pc_update_all(int $preCadastroId, array $groups): array
                 'pre_cadastro_id' => $preCadastroId,
                 'cp_compras_itens_id' => (int) $item['cp_compras_itens_id'],
                 'referencia_fornecedor' => pc_trim($item['referencia_fornecedor']),
-                'r1' => pc_trim($item['r1']) ?: null,
-                'r2' => pc_trim($item['r2']) ?: null,
-                'r3' => pc_trim($item['r3']) ?: null,
+                'r1' => pc_trim($item['r1']),
+                'r2' => pc_trim($item['r2']),
+                'r3' => pc_trim($item['r3']),
                 'referencia_master' => $refMaster,
                 'codigo_fornecdor' => pc_trim($item['codigo_fornecdor'] ?? $item['referencia_fornecedor']),
                 'composicao' => pc_trim($item['composicao'] ?? ''),
-                'colecao_id' => pc_trim($item['colecao_id'] ?? '') ?: null,
-                'linha' => pc_trim($item['linha'] ?? '') ?: null,
+                'colecao_id' => pc_trim($item['colecao_id']),
+                'linha' => pc_trim($item['linha']),
                 'peso' => pc_decimal($item['peso'] ?? 0),
                 'descricao' => pc_trim($item['descricao']),
                 'descricao_complementar' => pc_trim($item['descricao_complementar'] ?? ''),
                 'Unidade' => pc_trim($item['Unidade'] ?? 'PC'),
-                'Grupo' => pc_trim($item['Grupo'] ?? '') ?: null,
-                'grupo_categoria' => pc_trim($item['grupo_categoria'] ?? '') ?: null,
-                'genero_id' => pc_trim($item['genero_id'] ?? '') ?: null,
-                'composicao_id' => pc_trim($item['composicao_id'] ?? '') ?: null,
-                'caracteristica_id' => pc_trim($item['caracteristica_id'] ?? '') ?: null,
+                'Grupo' => pc_trim($item['Grupo']),
+                'grupo_categoria' => pc_trim($item['grupo_categoria']),
+                'genero_id' => pc_trim($item['genero_id']),
+                'composicao_id' => pc_trim($item['composicao_id']),
+                'caracteristica_id' => pc_trim($item['caracteristica_id']),
                 'setor_laranja' => pc_trim($item['setor_laranja'] ?? 'N') ?: 'N',
                 'preco_cheio' => pc_trim($item['preco_cheio'] ?? 'N') ?: 'N',
                 'encomenda' => pc_trim($item['encomenda'] ?? 'N') ?: 'N',
@@ -1282,7 +1307,7 @@ function pc_update_all(int $preCadastroId, array $groups): array
                 'preco_compra' => pc_decimal($item['preco_compra'] ?? 0),
                 'preco_compra_tabela' => pc_decimal($item['preco_compra_tabela'] ?? 0),
                 'preco_venda_tabela' => pc_decimal($item['preco_venda_tabela'] ?? 0),
-                'ncm' => pc_trim($item['ncm'] ?? '') ?: null,
+                'ncm' => pc_trim($item['ncm']),
                 'origem' => pc_null_if_empty($item['origem'] ?? ''),
                 'cst_icms' => pc_trim($item['cst_icms']),
                 'aliquota_icms' => pc_decimal($item['aliquota_icms'] ?? 0),
@@ -1330,13 +1355,6 @@ function pc_update_all(int $preCadastroId, array $groups): array
     return $created;
 }
 
-function pc_required_value(array $row, string $field, string $label, array &$errors, string $prefix): void
-{
-    if (pc_trim($row[$field] ?? '') === '') {
-        $errors[] = "$prefix: informe $label.";
-    }
-}
-
 function pc_validate_consolidacao(array $header, array $items, array $productsByItem): array
 {
     $errors = [];
@@ -1350,31 +1368,8 @@ function pc_validate_consolidacao(array $header, array $items, array $productsBy
     $gradeRefs = [];
     foreach ($items as $index => $item) {
         $prefix = 'Item ' . ($index + 1) . ' (' . pc_trim($item['referencia_fornecedor'] ?? '') . ')';
-        foreach ([
-            'referencia_master' => 'referencia master',
-            'r1' => 'fornecedor',
-            'r2' => 'categoria',
-            'r3' => 'R3',
-            'codigo_fornecdor' => 'codigo fornecedor',
-            'colecao_id' => 'colecao',
-            'linha' => 'linha',
-            'Grupo' => 'grupo',
-            'grupo_categoria' => 'grupo/categoria',
-            'composicao_id' => 'composicao',
-            'caracteristica_id' => 'caracteristica',
-            'genero_id' => 'genero',
-            'descricao' => 'descricao',
-            'Unidade' => 'unidade',
-            'ncm' => 'NCM',
-            'origem' => 'origem',
-            'cst_icms' => 'CST ICMS',
-            'cst_pis' => 'CST PIS',
-            'cst_cofins' => 'CST COFINS',
-            'cst_ipi' => 'CST IPI',
-            'cfop' => 'CFOP',
-        ] as $field => $label) {
-            pc_required_value($item, $field, $label, $errors, $prefix);
-        }
+        pc_validate_item_fields($item, $errors, $prefix);
+        pc_required_value($item, 'referencia_master', 'Referência master', $errors, $prefix);
 
         $refMaster = pc_trim($item['referencia_master'] ?? '');
         if ($refMaster !== '' && pc_product_master_exists($refMaster)) {
@@ -1449,13 +1444,112 @@ function pc_load_consolidacao_data(int $preCadastroId): ?array
     return ['header' => $header, 'items' => $items, 'products_by_item' => $productsByItem];
 }
 
+function pc_gravar_fotos_produtos(PDO $pdo, array $header, array $items, string $usuario): int
+{
+    $pedidoId = (int) $header['cp_compras_id'];
+    // A transação e os gatilhos das fotos precisam enxergar os produtos na mesma conexão.
+    if (DB_HOST !== DB_FOTOS_HOST) {
+        throw new RuntimeException('Os bancos de produtos e fotos precisam estar no mesmo servidor para gravar as fotos.');
+    }
+    $schema = '`' . str_replace('`', '``', DB_FOTOS_NAME) . '`';
+    $purchaseItem = $pdo->prepare(
+        'SELECT pedido.Fornecedor_id, item.referencia_fornecedor
+           FROM cp_compras_itens item
+           JOIN cp_compras pedido ON pedido.id = item.cp_compras_id
+          WHERE item.id = ? AND pedido.id = ?'
+    );
+    $source = $pdo->prepare(
+        "SELECT id, Sequencia, foto, 0 AS externo
+           FROM $schema.cp_compras_fotos_ks
+          WHERE cp_compras_id = ? AND fornecedor_id = ? AND ref_fornecedor = ? AND foto IS NOT NULL
+          UNION ALL
+         SELECT id, Sequencia, foto, 1 AS externo
+           FROM $schema.cp_compras_fotos
+          WHERE cp_compras_id = ? AND fornecedor_id = ? AND ref_fornecedor = ? AND foto IS NOT NULL
+          ORDER BY externo, Sequencia, id"
+    );
+    $headerExists = $pdo->prepare("SELECT 1 FROM $schema.produtos_fotos WHERE Referencia = ?");
+    $insertHeader = $pdo->prepare("INSERT INTO $schema.produtos_fotos (Referencia, Usuario, Inclusao) VALUES (?, ?, ?)");
+    $photoExists = $pdo->prepare(
+        "SELECT 1 FROM $schema.produtos_fotos_multi WHERE Referencia = ? AND Externo = ? AND filename = ? LIMIT 1"
+    );
+    $insertPhoto = $pdo->prepare(
+        "INSERT INTO $schema.produtos_fotos_multi (Referencia, Foto, filename, Externo) VALUES (?, ?, ?, ?)"
+    );
+    $markCab = $pdo->prepare('UPDATE produtos_cab SET Foto = 1 WHERE Referencia = ?');
+    $markGrade = $pdo->prepare('UPDATE produtos_cab_grade SET Foto = 1 WHERE Referencia = ?');
+    $markProducts = $pdo->prepare(
+        'UPDATE produtos SET Foto = 1 WHERE Distribuidora IN (SELECT Distribuidora FROM produtos_cab_grade WHERE Referencia = ?)'
+    );
+
+    $count = 0;
+    foreach ($items as $item) {
+        $reference = pc_trim($item['referencia_master']);
+        $purchaseItem->execute([(int) $item['cp_compras_itens_id'], $pedidoId]);
+        $originItem = $purchaseItem->fetch();
+        $purchaseItem->closeCursor();
+        if (!$originItem) {
+            throw new RuntimeException("O item do pedido $pedidoId vinculado à referência $reference não foi encontrado.");
+        }
+        $context = [$pedidoId, pc_trim($originItem['Fornecedor_id']), pc_trim($originItem['referencia_fornecedor'])];
+        $source->execute(array_merge($context, $context));
+        $hasHeader = false;
+        foreach ($source as $photo) {
+            $encoded = preg_replace('/\Adata:image\/[^;,]+;base64,/i', '', trim((string) $photo['foto']));
+            $encoded = preg_replace('/\s+/', '', $encoded);
+            if ($encoded === '') {
+                continue;
+            }
+            $bytes = base64_decode($encoded, true);
+            $image = $bytes === false ? false : @getimagesizefromstring($bytes);
+            if ($image === false) {
+                throw new RuntimeException("A referência $reference tem uma foto de compra inválida.");
+            }
+            $encoded = base64_encode($bytes);
+
+            if (!$hasHeader) {
+                if (strlen($reference) !== 8) {
+                    throw new RuntimeException("A referência master $reference deve ter 8 caracteres para receber fotos.");
+                }
+                $headerExists->execute([$reference]);
+                $exists = $headerExists->fetchColumn() !== false;
+                $headerExists->closeCursor();
+                if (!$exists) {
+                    $insertHeader->execute([$reference, $usuario, date('Y-m-d')]);
+                }
+                $hasHeader = true;
+            }
+
+            $external = (int) $photo['externo'];
+            $origin = $external ? 'fornecedor' : 'kidstok';
+            $extension = image_type_to_extension($image[2], false);
+            $filename = $origin . '-' . $photo['id'] . '.' . $extension;
+            $photoExists->execute([$reference, $external, $filename]);
+            $exists = $photoExists->fetchColumn() !== false;
+            $photoExists->closeCursor();
+            if (!$exists) {
+                $insertPhoto->execute([$reference, $encoded, $filename, $external]);
+                $count++;
+            }
+        }
+        $source->closeCursor();
+        if ($hasHeader) {
+            $markCab->execute([$reference]);
+            $markGrade->execute([$reference]);
+            $markProducts->execute([$reference]);
+        }
+    }
+
+    return $count;
+}
+
 function pc_consolidar_pre_cadastro(int $preCadastroId): array
 {
     if ($preCadastroId <= 0) {
         return [422, ['message' => 'Informe o pre-cadastro.']];
     }
 
-    $created = ['produtos_cab' => 0, 'produtos_cab_grade' => 0, 'produtos' => 0];
+    $created = ['produtos_cab' => 0, 'produtos_cab_grade' => 0, 'produtos' => 0, 'fotos' => 0];
     $pdo = db();
     $lockName = 'allop_produtos_' . DB_NAME;
     $locked = false;
@@ -1476,14 +1570,17 @@ function pc_consolidar_pre_cadastro(int $preCadastroId): array
         }
         $header = $loaded['header'];
         $items = $loaded['items'];
+        $user = current_user();
+        $usuario = pc_cut((string) ($user['login'] ?? $user['nome'] ?? 'sistema'), 0, 30);
         $productsByItem = $loaded['products_by_item'];
         $errors = pc_validate_consolidacao($header, $items, $productsByItem);
         if ($errors) {
-            return [422, ['message' => 'Corrija as inconsistencias antes de consolidar.', 'errors' => $errors]];
+            $message = (int) $header['consolidado'] === 1
+                ? 'Pré-cadastro já consolidado.'
+                : 'Abra Editar e corrija as inconsistências antes de consolidar.';
+            return [422, ['message' => $message, 'errors' => $errors]];
         }
 
-        $user = current_user();
-        $usuario = pc_cut((string) ($user['login'] ?? $user['nome'] ?? 'sistema'), 0, 30);
         $now = date('Y-m-d H:i:s');
         $workflow = new ProdutosWorkflow($pdo, $usuario);
 
@@ -1596,11 +1693,12 @@ function pc_consolidar_pre_cadastro(int $preCadastroId): array
             }
         }
 
+        $created['fotos'] = pc_gravar_fotos_produtos($pdo, $header, $items, $usuario);
         $stmt = $pdo->prepare("UPDATE pre_cadastro SET consolidado = 1 WHERE id = :id");
         $stmt->execute(['id' => $preCadastroId]);
         $pdo->commit();
     } catch (Throwable $e) {
-        return [500, ['message' => 'Nao foi possivel consolidar o pre-cadastro: ' . $e->getMessage()]];
+        return [500, ['message' => 'Não foi possível consolidar o pré-cadastro: ' . $e->getMessage()]];
     } finally {
         if ($pdo->inTransaction()) {
             $pdo->rollBack();

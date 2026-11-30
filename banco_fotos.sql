@@ -26,6 +26,24 @@ CREATE TABLE IF NOT EXISTS `cp_compras_fotos` (
   UNIQUE KEY `IDXCompras` (`cp_compras_id`,`ref_fornecedor`,`fornecedor_id`,`Sequencia`)
 ) ENGINE=InnoDB AUTO_INCREMENT=40 DEFAULT CHARSET=latin1;
 
+CREATE TABLE IF NOT EXISTS `produtos_fotos` (
+  `Referencia` varchar(8) CHARACTER SET latin1 NOT NULL,
+  `Usuario` varchar(50) NOT NULL,
+  `Inclusao` date NOT NULL,
+  PRIMARY KEY (`Referencia`) USING BTREE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+
+CREATE TABLE IF NOT EXISTS `produtos_fotos_multi` (
+  `fileid` int(11) NOT NULL AUTO_INCREMENT,
+  `Referencia` varchar(8) CHARACTER SET latin1 NOT NULL,
+  `Foto` mediumblob NOT NULL,
+  `filename` varchar(150) DEFAULT NULL,
+  `Externo` int(1) NOT NULL DEFAULT '1' COMMENT '0 - interno; 1 - externo',
+  PRIMARY KEY (`fileid`),
+  KEY `FK_produtos_fotos_multi_produtos_fotos` (`Referencia`),
+  CONSTRAINT `FK_produtos_fotos_multi_produtos_fotos` FOREIGN KEY (`Referencia`) REFERENCES `produtos_fotos` (`Referencia`) ON DELETE CASCADE ON UPDATE NO ACTION
+) ENGINE=InnoDB DEFAULT CHARSET=utf8 ROW_FORMAT=DYNAMIC;
+
 -- Exportação de dados foi desmarcado.
 
 -- Copiando estrutura para tabela allop_devel_fotos.cp_compras_fotos_ks
