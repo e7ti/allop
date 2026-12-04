@@ -51,6 +51,7 @@ login_user(['id'=>1,'nome'=>'Teste','login'=>'teste','perfil_id'=>1]); echo 'ok'
 const product = { tamanho: '01', tamanho_origem: 'P', cor: '01', cor_origem: 'Azul', qtde: 2, preco_compra: 10, preco_atacado: 20, preco_varejo: 40, valor_total_produto: 20 };
 const items = ['REF-A', 'REF-B', 'SEM-FOTO', 'ERRO-PARCIAL'].map((reference, index) => ({
     cp_compras_itens_id: index + 1, referencia_fornecedor: reference, r1: 'AA', r2: 'BB', r3: '000' + index,
+    r1_text: 'Fornecedor Teste', r2_text: 'Categoria Teste',
     descricao: 'Produto ficticio ' + index, agrupar_cores_duplicadas: 'S',
     codigo_fornecdor: reference, composicao: '100% algodão', Unidade: 'PC', ncm: '61046300',
     colecao_id: 37, linha: 1, Grupo: 'INFANTIL', grupo_categoria: 'CAMISETA',
@@ -69,9 +70,14 @@ header('Content-Type: application/json');
 $action = $_GET['action'] ?? '';
 if ($action === 'preview' && ($_GET['pedido_id'] ?? '') === '124') {
     $payload = json_decode(file_get_contents(__DIR__.'/../../payload.json'), true);
-    $payload['groups'][0]['items'][0]['r2'] = '';
     $payload['groups'][0]['items'][1]['r2'] = '';
+    $payload['groups'][0]['items'][2]['r2'] = '';
     echo json_encode($payload);
+} elseif ($action === 'lookup_master') {
+    $existing = ($_GET['r1'] ?? '') === 'AA' && ($_GET['r2'] ?? '') === 'BB' && ($_GET['r3'] ?? '') === '7890';
+    echo json_encode(['success'=>true,
+        'master'=>$existing ? ['descricao'=>'Descrição do catálogo', 'ncm'=>'12345678', 'ncm_text'=>'NCM do catálogo'] : null,
+        'registered'=>$existing ? [['Distribuidora'=>'AABB78900101', 'PrecoCheio'=>'S', 'SetorLaranja'=>'S']] : []]);
 } elseif ($action === 'get' || $action === 'preview') {
     readfile(__DIR__.'/../../payload.json');
 } elseif ($action === 'list_products') {
@@ -93,7 +99,7 @@ if ($action === 'preview' && ($_GET['pedido_id'] ?? '') === '124') {
     }
 } elseif ($action === 'consolidate') {
     file_put_contents(__DIR__.'/../../consolidate.log', $_SERVER['REQUEST_METHOD'].' '.($_POST['id'] ?? ''));
-    echo json_encode(['success'=>true, 'created'=>['produtos_cab'=>1, 'produtos_cab_grade'=>2, 'fotos'=>3]]);
+    echo json_encode(['success'=>true, 'created'=>['produtos_cab'=>0, 'produtos_cab_grade'=>0, 'produtos'=>0, 'fotos'=>0], 'processed'=>1]);
 } elseif ($action === 'save') {
     $groups = json_decode($_POST['groups_json'], true);
     file_put_contents(__DIR__.'/../../save-payload.json', $_POST['groups_json']);
@@ -173,6 +179,8 @@ try {
     await waitFor("document.body?.textContent.trim() === 'ok'");
     await command('Page.navigate', { url: base + '/mod/compras/pre_cadastro_produtos_form.php?id=1' });
     await waitFor("document.querySelectorAll('.pre-cadastro-fotos-tab').length === 4");
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('#pre-cadastro-item-0-0-heading .pre-cadastro-ref-badge strong')].map(badge => badge.textContent)"),
+        ['AA (Fornecedor Teste)', 'BB (Categoria Teste)']);
     assert.equal(await evaluate("[...document.querySelectorAll('[data-field=agrupar_cores_duplicadas]')].every(input=>input.value==='S' && input.parentElement.querySelector('input[type=checkbox]').checked)"), true);
     assert.equal(await fs.readFile(path.join(fixture, 'photo-requests.log'), 'utf8').catch(() => ''), '', 'Fotos devem carregar somente ao abrir a aba.');
     await evaluate("document.querySelector('#pre-cadastro-item-0-0-heading button').click()");
@@ -224,6 +232,41 @@ try {
     await waitFor("document.querySelector('#btn-pre-cadastro-save:enabled') !== null");
     await evaluate(`(() => {
         const item = document.querySelector('#pre-cadastro-item-0-0-collapse');
+        const color = item.querySelector('[data-product-index="1"][data-field=cor]');
+        color.add(new Option('02 - Branco', '02', true, true));
+        $(color).trigger('change');
+        const r3 = item.querySelector('[data-field=r3]');
+        r3.value = '7890';
+        r3.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await waitFor("document.querySelector('#pre-cadastro-item-0-0-collapse [data-field=descricao]').value === 'Descrição do catálogo'");
+    assert.equal(await evaluate(`(() => {
+        const warning = document.querySelector('#pre-cadastro-item-0-0-collapse .pre-cadastro-master-warning');
+        return !warning.classList.contains('d-none') && warning.nextElementSibling.matches('[role=tablist]');
+    })()`), true);
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('#pre-cadastro-item-0-0-collapse select[data-field=cor]')]
+        .map(control => [control.value, control.disabled])`), [['01', true], ['02', false]]);
+    assert.equal(await evaluate("document.querySelector('#pre-cadastro-item-0-0-collapse select[data-field=ncm] option:checked').text"), 'NCM do catálogo');
+    assert.equal(await evaluate(`(() => {
+        const item = document.querySelector('#pre-cadastro-item-0-0-collapse');
+        return item.querySelector('[data-field=descricao]').disabled && item.querySelector('[data-field=ncm]').disabled
+            && item.querySelector('[data-field=aliquota_icms]').disabled && !item.querySelector('[data-field=r3]').disabled;
+    })()`), true);
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('#pre-cadastro-item-0-0-collapse .pre-cadastro-product')]
+        .map(row => [...row.querySelectorAll('input[type=checkbox]')].map(control => [control.checked, control.disabled]))`),
+        [[[true, true], [true, true]], [[false, false], [false, false]]]);
+    await evaluate(`void $('#pre-cadastro-item-0-0-collapse select[data-product-index="1"][data-field=cor]').val('01').trigger('change')`);
+    await waitFor("document.querySelectorAll('#pre-cadastro-item-0-0-collapse .pre-cadastro-product input[type=checkbox]:disabled').length === 4");
+    await evaluate(`(() => {
+        const r3 = document.querySelector('#pre-cadastro-item-0-0-collapse [data-field=r3]');
+        r3.value = '0000';
+        r3.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await waitFor("document.querySelector('#pre-cadastro-item-0-0-collapse [data-field=descricao]').value === 'Produto ficticio 0' && document.querySelectorAll('#pre-cadastro-item-0-0-collapse select[data-field=cor]:enabled').length === 2");
+    assert.equal(await evaluate("document.querySelector('#pre-cadastro-item-0-0-collapse .pre-cadastro-master-warning').classList.contains('d-none')"), true);
+    await evaluate(`void $('#pre-cadastro-item-0-0-collapse select[data-product-index="1"][data-field=cor]').val('01').trigger('change')`);
+    await evaluate(`(() => {
+        const item = document.querySelector('#pre-cadastro-item-0-0-collapse');
         item.querySelector('[data-field=descricao]').value = '';
         item.querySelector('[data-field=descricao_complementar]').value = 'Dados preservados';
         item.querySelector('[data-field=r3]').value = '12';
@@ -269,7 +312,7 @@ try {
     await assertDraftPreserved();
     assert.equal(await evaluate("document.querySelector('[data-field=descricao]').value"), 'Descrição corrigida');
     const rejectedProducts = JSON.parse(await fs.readFile(savePayloadPath, 'utf8'))[0].items[0].products;
-    assert.deepEqual(rejectedProducts.map(product => product.qtde), [4]);
+    assert.deepEqual(rejectedProducts.map(product => product.qtde), [2, 2]);
 
     await evaluate(`(() => {
         const item = document.querySelector('#pre-cadastro-item-0-0-collapse');
@@ -291,11 +334,18 @@ try {
         [['01', 2, 'S', 'S'], ['02', 2, 'N', 'N']]);
 
     await command('Page.navigate', { url: formUrl + '?pedido_id=124' });
-    await waitFor("document.activeElement.matches('#pre-cadastro-item-0-0-collapse [data-field=r2] + .select2-container .select2-selection')");
-    await evaluate("document.querySelector('#pre-cadastro-item-0-1-heading button').click()");
     await waitFor("document.activeElement.matches('#pre-cadastro-item-0-1-collapse [data-field=r2] + .select2-container .select2-selection')");
     await evaluate("document.querySelector('#pre-cadastro-item-0-2-heading button').click()");
-    await waitFor("document.activeElement.matches('#pre-cadastro-item-0-2-collapse [data-field=r3]')");
+    await waitFor("document.activeElement.matches('#pre-cadastro-item-0-2-collapse [data-field=r2] + .select2-container .select2-selection')");
+    await evaluate("document.querySelector('#pre-cadastro-item-0-0-heading button').click()");
+    await waitFor("document.activeElement.matches('#pre-cadastro-item-0-0-collapse [data-field=r3]')");
+    assert.equal(await evaluate("document.querySelector('#pre-cadastro-item-0-2-heading [data-ref-field=r2]').textContent"), '-');
+    await evaluate(`(() => {
+        const category = document.querySelector('#pre-cadastro-item-0-2-collapse [data-field=r2]');
+        category.add(new Option('Categoria & Infantil - AG', 'AG', true, true));
+        $(category).trigger('change');
+    })()`);
+    assert.equal(await evaluate("document.querySelector('#pre-cadastro-item-0-2-heading [data-ref-field=r2]').textContent"), 'AG (Categoria & Infantil)');
 
     await command('Page.navigate', { url: base + '/mod/compras/pre_cadastro_produtos_lista.php' });
     await waitFor("document.readyState === 'complete' && document.querySelectorAll('.pre-cadastro-lista-toggle').length === 2");
@@ -330,7 +380,7 @@ try {
     await evaluate("document.querySelector('.btn-pre-cadastro-consolidar').click()");
     await waitFor("document.querySelector('#app-confirm-modal.show') && !bootstrap.Modal.getInstance(document.querySelector('#app-confirm-modal'))._isTransitioning");
     await evaluate("document.querySelector('#app-confirm-yes').click()");
-    await closeSaveAlert('Fotos: 3');
+    await closeSaveAlert('Referências consolidadas: 1', 'Novas referências: 0', 'Referências já cadastradas: 1', 'Fotos: 0');
     assert.equal(await fs.readFile(path.join(fixture, 'consolidate.log'), 'utf8'), 'POST 1');
 
     assert.deepEqual(errors, [], 'Erros JavaScript.');
@@ -338,7 +388,7 @@ try {
     console.log('PASS: dados e variacoes preservados apos validacoes local e da API, com gravacao apos corrigir os campos.');
     console.log('PASS: foco na categoria vazia ou no R3 ao abrir um item.');
     console.log('PASS: accordion da lista carrega as variacoes sob demanda e permite tentar novamente apos erro.');
-    console.log('PASS: a consolidacao informa quantas fotos foram gravadas.');
+    console.log('PASS: a consolidacao informa o total de referencias, novas e existentes, e de fotos.');
     console.log('Fixture e capturas:', fixture);
 } finally {
     if (ws) ws.close();

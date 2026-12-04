@@ -73,12 +73,14 @@ $stmt = db()->prepare(
             e.Fantasia AS empresa_fantasia,
             e.CNPJ AS empresa_cnpj,
             f.NomeFornecedor AS fornecedor_nome,
+            cat.TipoProduto AS categoria_nome,
             COALESCE(cst.descricao_compras, '') AS descricao_compras,
             COALESCE(cst.descricao_compras, '') AS Sts
        FROM cp_compras c
        LEFT JOIN empresas_cd cd ON cd.Codigo = c.cd_id
        LEFT JOIN empresas e ON e.Codigo = c.empresa_id
        LEFT JOIN produtos_fornecedor f ON f.Codigo = c.Fornecedor_id
+       LEFT JOIN produtos_categorias cat ON cat.Codigo = c.Categoria
        LEFT JOIN cp_compras_status cst ON cst.id = c.status_id
       WHERE c.id = :id"
 );
@@ -91,10 +93,11 @@ if (!$pedido) {
 }
 
 $stmt = db()->prepare(
-    "SELECT *, id AS ID
-       FROM cp_compras_itens
-      WHERE cp_compras_id = :pedido_id
-      ORDER BY id"
+    "SELECT i.*, i.id AS ID, cat.TipoProduto AS categoria_nome
+       FROM cp_compras_itens i
+       LEFT JOIN produtos_categorias cat ON cat.Codigo = i.Categoria
+      WHERE i.cp_compras_id = :pedido_id
+      ORDER BY i.id"
 );
 $stmt->execute(['pedido_id' => $pedidoId]);
 $itens = $stmt->fetchAll();
@@ -116,11 +119,26 @@ $detailStmt = db()->prepare(
       ORDER BY t.tamanho, c.cor, c.id"
 );
 
+$categorias = [];
 foreach ($itens as &$item) {
     $detailStmt->execute(['item_id' => $item['id']]);
     $item['detalhes'] = $detailStmt->fetchAll();
+
+    $categoriaCodigo = trim((string) ($item['Categoria'] ?? ''));
+    if ((int) $item['Sts'] === 1 && $categoriaCodigo !== '') {
+        $categorias[$categoriaCodigo] = trim((string) ($item['categoria_nome'] ?? ''));
+    }
 }
 unset($item);
+
+$categoriaPedido = trim((string) ($pedido['Categoria'] ?? ''));
+if (!$categorias && $categoriaPedido !== '') {
+    $categorias[$categoriaPedido] = trim((string) ($pedido['categoria_nome'] ?? ''));
+}
+$categoriasTexto = [];
+foreach ($categorias as $codigo => $nome) {
+    $categoriasTexto[] = $nome !== '' ? $codigo . ' - ' . $nome : (string) $codigo;
+}
 
 $empresaNome = trim((string) ($pedido['empresa_fantasia'] ?? '')) ?: (string) ($pedido['empresa_razao_social'] ?? '');
 $fornecedorNome = trim((string) ($pedido['fornecedor_nome'] ?? ''));
@@ -217,7 +235,8 @@ ob_start();
             <td><span class="label">CNPJ</span><span class="value"><?= pdf_h($pedido['empresa_cnpj'] ?? '') ?></span></td>
         </tr>
         <tr>
-            <td colspan="2"><span class="label">Fornecedor</span><span class="value"><?= pdf_h($fornecedorTexto) ?></span></td>
+            <td><span class="label">Fornecedor</span><span class="value"><?= pdf_h($fornecedorTexto) ?></span></td>
+            <td><span class="label">Categoria</span><span class="value"><?= pdf_h($categoriasTexto ? implode(', ', $categoriasTexto) : '—') ?></span></td>
             <td><span class="label">Publicado</span><span class="value"><?= pdf_yes_no($pedido['Publicado']) ?></span></td>
             <td><span class="label">Possui fotos</span><span class="value"><?= pdf_yes_no($pedido['TemFotos']) ?></span></td>
         </tr>

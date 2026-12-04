@@ -3068,6 +3068,7 @@ body {
     display: inline-flex;
     flex-wrap: wrap;
     gap: 0.4rem;
+    min-width: 0;
 }
 
 .pre-cadastro-ref-badge {
@@ -3079,7 +3080,8 @@ body {
     color: #0b3f79;
     display: inline-flex;
     gap: 0.4rem;
-    line-height: 1;
+    line-height: 1.2;
+    max-width: 100%;
     padding: 0.48rem 0.82rem;
 }
 
@@ -3093,6 +3095,7 @@ body {
 .pre-cadastro-ref-badge strong {
     font-size: 1rem;
     font-weight: 800;
+    overflow-wrap: anywhere;
 }
 
 .pre-cadastro-item-codigo {

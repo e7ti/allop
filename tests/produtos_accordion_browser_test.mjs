@@ -179,11 +179,19 @@ try {
                 window.jQuery(node).trigger('change');
             } else {if(node.hasAttribute('data-decimal-places'))window.AllopDecimal.set(node,value);else node.value=value;node.dispatchEvent(new Event('input',{bubbles:true}));}
         }
-        document.querySelector('.pc-save').click();
+        for(const field of ['PrecoCheio','SetorLaranja']){
+            const node=document.querySelector('#pc-field-'+field);
+            node.value='S';
+            node.dispatchEvent(new Event('change',{bubbles:true}));
+        }
     })()`);
+    assert.equal(await evaluate("document.querySelector('#pc-field-PrecoCompraTabela').readOnly"),true);
+    assert.equal(await evaluate("document.querySelector('#pc-field-PrecoCompraTabela').value"),'1.234,56');
+    await evaluate("document.querySelector('.pc-save').click()");
     await waitFor("document.querySelector('.pc-editor-feedback')?.textContent.includes('Registro salvo')");
     assert.equal(await evaluate("document.querySelector('#pc-field-Referencia').value"),'AABB'+r3);
     assert.equal(await evaluate("document.querySelector('#pc-field-PrecoVendaTabela').value"),'1.234,56');
+    assert.equal(await evaluate("document.querySelector('#pc-field-SetorLaranja').value"),'S');
     assert.equal(await evaluate("document.querySelector('#pc-tab-fotos').disabled"),false);
     await evaluate("document.querySelector('#pc-tab-grade').click()");
     assert.equal(await evaluate("document.querySelectorAll('.pc-grade-area tbody tr').length"),1);

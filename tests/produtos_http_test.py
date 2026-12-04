@@ -68,7 +68,7 @@ INSERT INTO cp_compras VALUES (19, 2, 'AA'), (20, 2, 'AA'), (21, 2, 'AA');
 CREATE TABLE cp_compras_itens(id INTEGER PRIMARY KEY, cp_compras_id INTEGER, referencia_fornecedor TEXT);
 INSERT INTO cp_compras_itens VALUES (1, 19, 'REF'), (2, 20, 'REF'), (17904, 21, 'REF-SEM-FOTO');
 CREATE TABLE pre_cadastro(
- id INTEGER PRIMARY KEY, consolidado INTEGER DEFAULT 0, cp_compras_id INTEGER, cd_id INTEGER, empresa_id INTEGER,
+ id INTEGER PRIMARY KEY, consolidado INTEGER DEFAULT 0, compra INTEGER DEFAULT 0, cp_compras_id INTEGER, cd_id INTEGER, empresa_id INTEGER,
  fornecedor_id TEXT, Categoria TEXT, data_entrega TEXT, markup_franqueadora REAL, markup_franquia REAL,
  markup_total REAL, valor_total REAL, Itens INTEGER, QtdeItens INTEGER, Tamanhos INTEGER, QtdeTamanhos INTEGER,
  Cores INTEGER, QtdeCores INTEGER);
@@ -79,10 +79,11 @@ CREATE TABLE pre_cadastro_item(
  origem TEXT, cst_icms TEXT, cst_pis TEXT, cst_cofins TEXT, cst_ipi TEXT, cfop TEXT, cfop_propria TEXT,
  composicao TEXT, descricao_complementar TEXT, estilo INTEGER, peso REAL, setor_laranja TEXT, preco_cheio TEXT,
  encomenda TEXT, preco_compra REAL, preco_compra_tabela REAL, preco_venda_tabela REAL, sts INTEGER,
- aliquota_icms REAL, reducao_icms REAL, aliquota_pis REAL, aliquota_cofins REAL, aliquota_ipi REAL);
+ aliquota_icms REAL, reducao_icms REAL, aliquota_pis REAL, aliquota_cofins REAL, aliquota_ipi REAL, compra_nro INTEGER DEFAULT 0);
 CREATE TABLE pre_cadastro_item_pro(
- id INTEGER PRIMARY KEY, pre_cadastro_item_id INTEGER, referencia_master TEXT, referencia TEXT UNIQUE,
- tamanho TEXT, cor TEXT, sku TEXT, qtde REAL, preco_fornecedor REAL, preco_compra REAL, preco_atacado REAL, preco_varejo REAL);
+ id INTEGER PRIMARY KEY, pre_cadastro_item_id INTEGER, referencia_master TEXT, referencia TEXT,
+ tamanho TEXT, cor TEXT, sku TEXT, qtde REAL, preco_fornecedor REAL, preco_compra REAL, preco_atacado REAL, preco_varejo REAL,
+ compra_nro INTEGER DEFAULT 0, preco_cheio TEXT, setor_laranja TEXT, UNIQUE(referencia, pre_cadastro_item_id));
 CREATE TRIGGER pre_cadastro_item_delete AFTER DELETE ON pre_cadastro_item BEGIN
  DELETE FROM pre_cadastro_item_pro WHERE pre_cadastro_item_id = OLD.id;
 END;
@@ -93,7 +94,24 @@ CREATE TABLE seg_perfil_permissoes(id INTEGER PRIMARY KEY AUTOINCREMENT, perfil_
  visualizar INTEGER, inserir INTEGER, editar INTEGER, excluir INTEGER, imprimir INTEGER, exportar INTEGER, processar INTEGER);
 INSERT INTO seg_menu VALUES(30, 'Cadastros');
 INSERT INTO seg_perfil VALUES(1, 'Administrador');
+CREATE TABLE compras(
+ CD INTEGER, Empresa INTEGER, Pedido INTEGER, FornecedorCodigo TEXT, Referencia TEXT, DataPedido TEXT,
+ HoraPedido TEXT, PrevisaoEntrega TEXT, QtdeTotal REAL, Itens INTEGER, QtdeEntregue REAL, QtdeSaldo REAL,
+ ValorTotal REAL, Observacoes TEXT, Usuario TEXT, Inclusao TEXT, Alteracao TEXT, Controle INTEGER,
+ PRIMARY KEY (CD, Pedido));
+CREATE TABLE compras_itens(
+ CD INTEGER, Pedido INTEGER, Produto TEXT, Sequencia INTEGER, Distribuidora TEXT, Referencia TEXT,
+ Quantidade REAL, ValorUnitario REAL, ValorTotal REAL, Entregue REAL, Saldo REAL, PrevisaoEntrega TEXT,
+ PRIMARY KEY (CD, Pedido, Produto, Sequencia));
+CREATE TRIGGER compras_itens_after_insert AFTER INSERT ON compras_itens BEGIN
+ UPDATE compras SET Itens = Itens + 1, QtdeTotal = QtdeTotal + NEW.Quantidade,
+  QtdeSaldo = QtdeSaldo + NEW.Quantidade, ValorTotal = ValorTotal + NEW.ValorTotal
+  WHERE CD = NEW.CD AND Pedido = NEW.Pedido;
+END;
 """)
+for table in ("pre_cadastro", "pre_cadastro_item", "pre_cadastro_item_pro"):
+    schema, = db.execute("SELECT sql FROM sqlite_master WHERE name = ?", (table,)).fetchone()
+    db.execute(schema.replace(f"CREATE TABLE {table}(", f"CREATE TABLE {table}_hst(", 1))
 
 
 def insert(table, values):
@@ -154,6 +172,10 @@ class FixturePDO extends PDO {
   $query = str_replace(' FOR UPDATE', '', $query);
   if (str_contains($query, 'information_schema.TABLES'))
    $query = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=:table_name";
+  if (str_contains(strtolower($query), 'information_schema.columns'))
+   $query = str_contains($query, ':column_name')
+    ? 'SELECT COUNT(*) FROM pragma_table_info(:table_name) WHERE name = :column_name'
+    : 'SELECT name AS COLUMN_NAME FROM pragma_table_info(:table_name) ORDER BY cid';
   if (str_contains($query, 'information_schema.KEY_COLUMN_USAGE'))
    $query = "SELECT '' AS TABLE_NAME, '' AS COLUMN_NAME, '' AS REFERENCED_COLUMN_NAME WHERE 1=0 AND :table IS NOT NULL";
   return parent::prepare($query, $options);
@@ -596,15 +618,25 @@ try:
     consolidate_pre_cadastro(999, 404)
     result = consolidate_pre_cadastro(1)
     assert result["created"] == {"produtos_cab": 1, "produtos_cab_grade": 2, "produtos": 2, "fotos": 3}
+    assert result["processed"] == 2
     assert db.execute("SELECT consolidado FROM pre_cadastro WHERE id=1").fetchone() == (1,)
     assert photos.execute("SELECT Referencia, Usuario FROM produtos_fotos").fetchall() == [("AABB7890", "fixture")]
     assert photos.execute("SELECT Referencia, Foto, filename, Externo FROM produtos_fotos_multi ORDER BY fileid").fetchall() == [
-        ("AABB7890", photo_png, "kidstok-1.png", 0),
-        ("AABB7890", photo_png, "fornecedor-1.png", 1),
-        ("AABB7890", photo_png, "fornecedor-2.png", 1),
+        ("AABB7890", image, "kidstok-1.png", 0),
+        ("AABB7890", image, "fornecedor-1.png", 1),
+        ("AABB7890", image, "fornecedor-2.png", 1),
     ]
+    catalog_photos = api("fotos", "photos", {"id": "AABB7890"})["data"]
+    assert catalog_photos == [{"Sequencia": 1}, {"Sequencia": 2}, {"Sequencia": 3}]
+    for photo in catalog_photos:
+        url = base + "/api/cadastros/produtos.php?cadastro=fotos&action=photo&id=AABB7890"
+        with opener.open(url + "&sequencia=" + str(photo["Sequencia"])) as response:
+            assert response.headers.get_content_type() == "image/png"
+            assert response.read() == image
+            checks += 1
     assert db.execute("SELECT Consolidado, Foto FROM produtos_cab WHERE Referencia='AABB7890'").fetchone() == ("S", 1)
     assert db.execute("SELECT Consolidado, Foto FROM produtos_cab_grade WHERE Referencia='AABB7890'").fetchall() == [("S", 1), ("S", 1)]
+    assert db.execute("SELECT CodigoAlternativo FROM produtos_cab_grade WHERE Referencia='AABB7890'").fetchall() == [("",), ("",)]
     assert db.execute("SELECT Foto FROM produtos WHERE Distribuidora LIKE 'AABB7890%'").fetchall() == [(1,), (1,)]
     published = db.execute("""
         SELECT p.Codigo, p.GTIN, p.PrecoCompra, p.PrecoCompraTabela, p.PrecoVendaTabela, p.Status, b.CodigoBarra
@@ -616,7 +648,7 @@ try:
     assert int(second_code) == int(first_code) + 1
     assert published == [
         (first_code, first_code.zfill(14), 11, 22, 44, "Ativo", first_code),
-        (second_code, second_code.zfill(14), 11, 22, 44, "Inativo", "REF-SKU"),
+        (second_code, second_code.zfill(14), 11, 22, 44, "Ativo", second_code),
     ]
     assert db.execute("SELECT COUNT(*) FROM produtos_log_preco WHERE Referencia LIKE 'AABB7890%'").fetchone() == (2,)
     consolidate_pre_cadastro(1, 422)
@@ -643,6 +675,7 @@ try:
     assert "fixture: photo failure" in consolidate_pre_cadastro(2, 500)["message"]
     assert db.execute("SELECT consolidado FROM pre_cadastro WHERE id=2").fetchone() == (0,)
     assert db.execute("SELECT 1 FROM produtos WHERE Distribuidora LIKE 'AABB7891%'").fetchall() == []
+    assert db.execute("SELECT 1 FROM produtos_fotos WHERE Referencia='AABB7891'").fetchall() == []
     assert photos.execute("SELECT 1 FROM produtos_fotos WHERE Referencia='AABB7891'").fetchall() == []
     assert photos.execute("SELECT 1 FROM produtos_fotos_multi WHERE Referencia='AABB7891'").fetchall() == []
     photos.execute("DROP TRIGGER fail_photo")
@@ -690,9 +723,155 @@ try:
     assert len(legacy_result["errors"]) == 2 and all(
         any(label in error for error in legacy_result["errors"]) for label in ("Linha", "Gênero")
     )
-    write_pre_cadastro("update", saved_item, pre_cadastro_id=new_id)
-    assert consolidate_pre_cadastro(new_id)["created"] == {"produtos_cab": 1, "produtos_cab_grade": 1, "produtos": 1, "fotos": 0}
+    original = {**saved_item["products"][0], "preco_cheio": "N", "setor_laranja": "N"}
+    duplicates = [original, {**original, "qtde": 3, "preco_varejo": 50}, {**original, "cor": "02"}]
+    updated_item = {**saved_item, "preco_cheio": "S", "setor_laranja": "S", "products": duplicates}
+    errors = write_pre_cadastro("update", {**updated_item, "agrupar_cores_duplicadas": "N"}, 422, new_id)["errors"]
+    assert any("duplicada no envio" in error for error in errors)
+    assert write_pre_cadastro("update", updated_item, pre_cadastro_id=new_id)["created"]["products"] == 2
+    assert db.execute("""
+        SELECT cor, qtde, preco_cheio, setor_laranja, preco_atacado FROM pre_cadastro_item_pro
+         WHERE referencia_master='AABB7892' ORDER BY cor
+    """).fetchall() == [("01", 5, "S", "S", 50), ("02", 2, "N", "N", 22)]
+    assert consolidate_pre_cadastro(new_id)["created"] == {"produtos_cab": 1, "produtos_cab_grade": 2, "produtos": 2, "fotos": 0}
+    for table, reference in [("produtos_cab_grade", "Referencia"), ("produtos", "Distribuidora")]:
+        assert db.execute(f"""
+            SELECT Cor, PrecoCheio, SetorLaranja, PrecoCompraTabela FROM {table}
+             WHERE {reference} LIKE 'AABB7892%' ORDER BY Cor
+        """).fetchall() == [("01", "S", "S", 50), ("02", "N", "N", 22)]
     assert photos.execute("SELECT 1 FROM produtos_fotos WHERE Referencia='AABB7892'").fetchall() == []
+
+    lookup_path = "/api/compras/pre_cadastro_produtos.php?action=lookup_master&r1=AA&r2=BB&r3="
+    existing = request(lookup_path + "7890")
+    assert existing["master"]["descricao"] == "Produto do pre-cadastro"
+    assert existing["master"]["ncm_text"] == "12345678 - NCM"
+    assert {row["Distribuidora"] for row in existing["registered"]} == {"AABB78900401", "AABB78900402"}
+    missing = request(lookup_path + "0000")
+    assert missing["master"] is None and missing["registered"] == []
+
+    original_row = db.execute("SELECT Codigo, Cor, Descricao FROM produtos WHERE Distribuidora='AABB78900401'").fetchone()
+    reorder = {**saved_item, "descricao": "Alterar cadastro existente", "r3": "7890", "products": [
+        {**saved_item["products"][0], "preco_cheio": "S", "setor_laranja": "S",
+         "preco_compra": 13.25, "preco_atacado": 26.50, "preco_varejo": 53},
+        {**saved_item["products"][0], "tamanho": "06", "compras_itens_tamanho_id": 2},
+    ]}
+    reorder_id, = write_pre_cadastro("save", reorder)["created"]["pre_cadastro_ids"]
+    assert write_pre_cadastro("update", reorder, pre_cadastro_id=reorder_id)["created"]["products"] == 2
+    assert db.execute("""
+        SELECT i.pre_cadastro_id FROM pre_cadastro_item_pro p JOIN pre_cadastro_item i ON i.id=p.pre_cadastro_item_id
+         WHERE p.referencia='AABB78900401' ORDER BY i.pre_cadastro_id
+    """).fetchall() == [(1,), (reorder_id,)]
+    assert db.execute("SELECT descricao FROM pre_cadastro_item WHERE pre_cadastro_id=?", (reorder_id,)).fetchone() == (original_row[2],)
+    assert db.execute("""
+        SELECT p.preco_cheio, p.setor_laranja FROM pre_cadastro_item_pro p JOIN pre_cadastro_item i ON i.id=p.pre_cadastro_item_id
+         WHERE i.pre_cadastro_id=? AND p.referencia='AABB78900401'
+    """, (reorder_id,)).fetchone() == ("N", "N")
+    photos.execute("INSERT INTO cp_compras_fotos VALUES (?, ?, ?, ?, ?, ?)", (5, 21, "REF-SEM-FOTO", "AA", 1, photo_png))
+    photos.commit()
+    master_before = db.execute("SELECT * FROM produtos_cab WHERE Referencia='AABB7890'").fetchone()
+    photo_rows_before = db.execute("SELECT * FROM produtos_fotos WHERE Referencia='AABB7890' ORDER BY Sequencia").fetchall()
+    photos_multi_before = photos.execute("SELECT * FROM produtos_fotos_multi WHERE Referencia='AABB7890' ORDER BY fileid").fetchall()
+    db.executescript("""
+        CREATE TRIGGER immutable_master BEFORE UPDATE ON produtos_cab WHEN OLD.Referencia='AABB7890'
+            BEGIN SELECT RAISE(ABORT, 'master ja cadastrado'); END;
+        CREATE TRIGGER fail_reorder_log BEFORE INSERT ON produtos_log_preco WHEN NEW.Referencia='AABB78900401'
+            BEGIN SELECT RAISE(ABORT, 'fixture: falha no log de precos'); END;
+    """)
+    assert "fixture: falha no log de precos" in consolidate_pre_cadastro(reorder_id, 500)["message"]
+    assert db.execute("SELECT consolidado FROM pre_cadastro WHERE id=?", (reorder_id,)).fetchone() == (0,)
+    price_query = "SELECT PrecoCompra, PrecoCompraTabela, PrecoVendaTabela, PrecoCheio, SetorLaranja FROM {} WHERE Distribuidora=?"
+    for table in ("produtos", "produtos_cab_grade"):
+        assert db.execute(price_query.format(table), ("AABB78900401",)).fetchone() == (11, 22, 44, "N", "N")
+    db.execute("DROP TRIGGER fail_reorder_log")
+    result = consolidate_pre_cadastro(reorder_id)
+    assert result["created"] == {"produtos_cab": 0, "produtos_cab_grade": 1, "produtos": 1, "fotos": 0}
+    assert result["processed"] == 2
+    consolidate_pre_cadastro(reorder_id, 422)
+    for table in ("produtos", "produtos_cab_grade"):
+        assert db.execute(price_query.format(table), ("AABB78900401",)).fetchone() == (13.25, 26.5, 53, "N", "N")
+        assert db.execute(price_query.format(table), ("AABB78900402",)).fetchone() == (11, 22, 44, "N", "N")
+    assert db.execute("""
+        SELECT Produto, Acao, VarejoOLD, VarejoNEW, AtacadoOLD, AtacadoNEW, CompraOLD, CompraNEW, Usuario
+        FROM produtos_log_preco WHERE Referencia='AABB78900401' ORDER BY Id
+    """).fetchall() == [
+        (original_row[0], "Inclusão", 0, 44, 0, 22, 0, 11, "fixture"),
+        (original_row[0], "Alteração", 44, 53, 22, 26.5, 11, 13.25, "fixture"),
+    ]
+    assert db.execute("SELECT Codigo, Cor, Descricao FROM produtos WHERE Distribuidora='AABB78900401'").fetchone() == original_row
+    assert db.execute("SELECT * FROM produtos_cab WHERE Referencia='AABB7890'").fetchone() == master_before
+    assert db.execute("SELECT Descricao FROM produtos WHERE Distribuidora='AABB78900601'").fetchone() == (original_row[2],)
+    assert db.execute("SELECT * FROM produtos_fotos WHERE Referencia='AABB7890' ORDER BY Sequencia").fetchall() == photo_rows_before
+    assert photos.execute("SELECT * FROM produtos_fotos_multi WHERE Referencia='AABB7890' ORDER BY fileid").fetchall() == photos_multi_before
+
+    insert("pre_cadastro_hst", {"id": 1, "cp_compras_id": 99})
+    insert("pre_cadastro_item_hst", {"id": 1, "pre_cadastro_id": 1, "referencia_master": "OLDREF01"})
+    for grade_id, color in db.execute("SELECT id, cor FROM pre_cadastro_item_pro WHERE pre_cadastro_item_id=1"):
+        insert("pre_cadastro_item_pro_hst", {
+            "id": grade_id, "pre_cadastro_item_id": 1, "referencia": "OLDREF0104" + color,
+        })
+    db.commit()
+    generated = request("/api/compras/pre_cadastro_produtos.php?action=generate_purchase", {"id": 1})["created"]
+    assert generated == {"compras": 1, "compras_itens": 2, "pedidos": [1],
+                         "moved": {"pre_cadastro": 1, "items": 1, "products": 2}}
+    assert db.execute("SELECT Quantidade, ValorUnitario, ValorTotal FROM compras_itens ORDER BY Sequencia").fetchall() == [(2, 11, 22)] * 2
+    assert db.execute("SELECT Itens, QtdeTotal, QtdeSaldo, ValorTotal FROM compras WHERE Pedido=1").fetchone() == (2, 4, 4, 44)
+    for table, column in [("pre_cadastro", "id"), ("pre_cadastro_item", "pre_cadastro_id"),
+                          ("pre_cadastro_item_pro", "pre_cadastro_item_id")]:
+        assert db.execute(f"SELECT COUNT(*) FROM {table} WHERE {column}=1").fetchone() == (0,)
+    assert db.execute("""
+        SELECT h.cp_compras_id, h.compra, i.referencia_master, i.compra_nro, p.referencia, p.compra_nro
+          FROM pre_cadastro_hst h JOIN pre_cadastro_item_hst i ON i.pre_cadastro_id = h.id
+          JOIN pre_cadastro_item_pro_hst p ON p.pre_cadastro_item_id = i.id
+         ORDER BY h.cp_compras_id, p.referencia
+    """).fetchall() == [
+        (19, 1, "AABB7890", 1, "AABB78900401", 1),
+        (19, 1, "AABB7890", 1, "AABB78900402", 1),
+        (99, 0, "OLDREF01", 0, "OLDREF010401", 0),
+        (99, 0, "OLDREF01", 0, "OLDREF010402", 0),
+    ]
+    reorder_purchase = request("/api/compras/pre_cadastro_produtos.php?action=generate_purchase", {"id": reorder_id})["created"]
+    assert reorder_purchase["compras_itens"] == 2
+    reorder_number, = reorder_purchase["pedidos"]
+    assert db.execute("SELECT Produto FROM compras_itens WHERE CD=1 AND Pedido=? AND Distribuidora='AABB78900401'",
+                      (reorder_number,)).fetchone() == (original_row[0],)
+    assert db.execute("SELECT COUNT(*) FROM pre_cadastro_item_pro_hst WHERE referencia='AABB78900401'").fetchone() == (2,)
+
+    full_price_item = {**saved_item, "r3": "7892", "products": [{**saved_item["products"][0], "preco_varejo": 65}]}
+    for _ in range(2):
+        repeat_id, = write_pre_cadastro("save", full_price_item)["created"]["pre_cadastro_ids"]
+        result = consolidate_pre_cadastro(repeat_id)
+        assert result["created"] == {"produtos_cab": 0, "produtos_cab_grade": 0, "produtos": 0, "fotos": 0}
+        assert result["processed"] == 1
+    for table in ("produtos", "produtos_cab_grade"):
+        assert db.execute(price_query.format(table), ("AABB78920401",)).fetchone() == (11, 65, 65, "S", "S")
+    assert db.execute("""
+        SELECT VarejoOLD, VarejoNEW, AtacadoOLD, AtacadoNEW FROM produtos_log_preco
+        WHERE Referencia='AABB78920401' AND Acao='Alteração'
+    """).fetchall() == [(50, 65, 50, 65)]
+    checks += 2
+
+    # Inclusão pelo cadastro de produtos: flags independentes e código alternativo vazio.
+    for r3, full_price, orange_section, wholesale in [
+        ("9101", "S", "N", 40), ("9102", "N", "S", 20), ("9103", "S", "S", 40),
+    ]:
+        saved = api("produtos", "save", {**product, "CodFornecedorR3": r3, "Tamanho": ["04"], "Cor": ["01"],
+            "PrecoCheio": full_price, "SetorLaranja": orange_section, "CodigoAlternativo": "AABB12340401"})
+        master = saved["id"]
+        sku = master + "0401"
+        assert db.execute("SELECT PrecoCheio, SetorLaranja, PrecoCompraTabela FROM produtos_cab WHERE Referencia=?",
+                          (master,)).fetchone() == (full_price, orange_section, wholesale)
+        assert db.execute("SELECT PrecoCheio, SetorLaranja, PrecoCompraTabela, CodigoAlternativo FROM produtos_cab_grade WHERE Distribuidora=?",
+                          (sku,)).fetchone() == (full_price, orange_section, wholesale, "")
+        if r3 == "9103":
+            db.execute("UPDATE produtos_cab_grade SET CodigoAlternativo='AABB12340401' WHERE Distribuidora=?", (sku,))
+            db.commit()
+        process("consolidate", {"id": master})
+        assert db.execute("SELECT CodigoAlternativo FROM produtos_cab_grade WHERE Distribuidora=?", (sku,)).fetchone() == ("",)
+        assert db.execute("""
+            SELECT p.PrecoCheio, p.SetorLaranja, p.PrecoCompraTabela, p.CodigoAlternativo, p.Status, b.CodigoBarra = p.Codigo
+            FROM produtos p JOIN produtos_barras b ON b.Codigo = p.Codigo WHERE p.Distribuidora = ?
+        """, (sku,)).fetchone() == (full_price, orange_section, wholesale, "", "Ativo", 1)
+        checks += 1
     photos.close()
     db.close()
     print(f"PASS: {checks} verificações HTTP; fixture isolada em {TEMP}")

@@ -140,31 +140,9 @@ function pc_exists(string $table, string $column, $value): bool
     return (int) $stmt->fetchColumn() > 0;
 }
 
-function pc_reference_exists(string $referencia, int $excludePreCadastroId = 0): bool
-{
-    $sql = "SELECT COUNT(*)
-              FROM pre_cadastro_item_pro pro
-              INNER JOIN pre_cadastro_item item ON item.id = pro.pre_cadastro_item_id
-             WHERE pro.referencia = :referencia";
-    $params = ['referencia' => $referencia];
-    if ($excludePreCadastroId > 0) {
-        $sql .= " AND item.pre_cadastro_id <> :pre_cadastro_id";
-        $params['pre_cadastro_id'] = $excludePreCadastroId;
-    }
-    $stmt = db()->prepare($sql);
-    $stmt->execute($params);
-    return (int) $stmt->fetchColumn() > 0;
-}
-
 function pc_product_master_exists(string $referenciaMaster): bool
 {
-    if ($referenciaMaster === '' || !pc_table_exists('produtos_cab')) {
-        return false;
-    }
-
-    $stmt = db()->prepare("SELECT COUNT(*) FROM produtos_cab WHERE Referencia = :referencia");
-    $stmt->execute(['referencia' => $referenciaMaster]);
-    return (int) $stmt->fetchColumn() > 0;
+    return pc_exists('produtos_cab', 'Referencia', $referenciaMaster);
 }
 
 function pc_produto_codigo_por_distribuidora(string $referencia): ?string
@@ -395,7 +373,7 @@ function pc_load_pedido_rows(int $pedidoId): array
 
     $stmt = db()->prepare(
         "SELECT i.id AS item_id, i.referencia_fornecedor, i.descricao, i.composicao, i.ncm,
-                i.Categoria, i.entrega AS item_entrega, i.Sts AS item_sts,
+                i.Categoria, cat.TipoProduto AS categoria_nome, i.entrega AS item_entrega, i.Sts AS item_sts,
                 t.id AS tamanho_id, t.tamanho, t.entrega AS tamanho_entrega, t.Sts AS tamanho_sts,
                 co.id AS cor_id, co.sku, co.cor, co.Qtde, co.preco_fornecedor, co.preco_proposta,
                 co.preco_franqueado, co.preco_loja, co.valor_total_produto, co.Sts AS cor_sts
@@ -405,6 +383,7 @@ function pc_load_pedido_rows(int $pedidoId): array
            INNER JOIN cp_compras c ON c.id = i.cp_compras_id
            INNER JOIN cp_compras_itens_tamanhos t ON t.compras_itens_id = i.id
            INNER JOIN cp_compras_itens_cores co ON co.compras_itens_tamanho_id = t.id
+           LEFT JOIN produtos_categorias cat ON cat.Codigo = i.Categoria
            $colecaoJoin
            $deparaJoin
           WHERE i.cp_compras_id = :id
@@ -419,7 +398,7 @@ function pc_load_pedido_rows(int $pedidoId): array
 
 function pc_domain_value(string $table, string $idColumn, array $textColumns, $value): ?array
 {
-    if ($value === null || $value === '' || !pc_exists($table, $idColumn, $value)) {
+    if ($value === null || $value === '') {
         return null;
     }
     $stmt = db()->prepare("SELECT * FROM `$table` WHERE `$idColumn` = :id LIMIT 1");
@@ -429,6 +408,71 @@ function pc_domain_value(string $table, string $idColumn, array $textColumns, $v
         return null;
     }
     return ['id' => (string) $value, 'text' => pc_option_text($row, $textColumns) ?: (string) $value];
+}
+
+function pc_catalog_master_data(array $row): array
+{
+    $fields = [
+        'codigo_fornecdor' => 'CodFornecedor', 'descricao' => 'Descricao',
+        'descricao_complementar' => 'DescricaoComplementar', 'Unidade' => 'Unidade', 'ncm' => 'NCM',
+        'colecao_id' => 'Colecao', 'linha' => 'Linha', 'Grupo' => 'Grupo', 'grupo_categoria' => 'GrupoCategoria',
+        'composicao_id' => 'Composicao', 'caracteristica_id' => 'Caracteristica', 'genero_id' => 'Genero',
+        'estilo' => 'Estilo', 'preco_cheio' => 'PrecoCheio', 'setor_laranja' => 'SetorLaranja',
+        'encomenda' => 'Encomenda', 'peso' => 'Peso', 'origem' => 'Origem', 'cst_icms' => 'CST_ICMS',
+        'reducao_icms' => 'ReducaoICMS', 'aliquota_icms' => 'AliquotaICMS', 'cst_pis' => 'CST_PIS',
+        'aliquota_pis' => 'AliquotaPIS', 'cst_cofins' => 'CST_COFINS', 'aliquota_cofins' => 'AliquotaCOFINS',
+        'cst_ipi' => 'CST_IPI', 'aliquota_ipi' => 'AliquotaIPI', 'cfop' => 'CFOP', 'cfop_propria' => 'CFOP_ProducaoProria',
+        'preco_compra' => 'PrecoCompra', 'preco_compra_tabela' => 'PrecoCompraTabela', 'preco_venda_tabela' => 'PrecoVendaTabela',
+    ];
+    $data = [];
+    foreach ($fields as $field => $column) {
+        $data[$field] = pc_trim($row[$column] ?? '');
+    }
+    return $data;
+}
+
+function pc_lookup_product_master(string $r1, string $r2, string $r3): array
+{
+    $master = null;
+    if ($r1 === '' || strlen($r1) > 2 || $r2 === '' || strlen($r2) > 2 || !preg_match('/\A[0-9]{4}\z/', $r3)) {
+        return ['master' => null, 'registered' => []];
+    }
+
+    $reference = $r1 . $r2 . $r3;
+    $stmt = db()->prepare('SELECT * FROM produtos_cab WHERE Referencia = ?');
+    $stmt->execute([$reference]);
+    $row = $stmt->fetch();
+
+    if ($row) {
+        $master = pc_catalog_master_data($row);
+        $master['Grupo_text'] = $master['Grupo'];
+        $master['grupo_categoria_text'] = $master['grupo_categoria'];
+        $options = [
+            'Unidade' => ['produtos_medidas', 'Sigla', ['Sigla', 'Unidade']],
+            'ncm' => ['cests_ncm', 'ncm', ['ncm', 'descricao']],
+            'colecao_id' => ['produtos_colecao', 'Codigo', ['Colecao', 'Codigo']],
+            'linha' => ['produtos_linhas', 'Codigo', ['Linha', 'Codigo']],
+            'composicao_id' => ['produtos_composicoes', 'Codigo', ['Composicao', 'Codigo']],
+            'caracteristica_id' => ['produtos_caracteristicas', 'Codigo', ['Caracteristica', 'Codigo']],
+            'genero_id' => ['produtos_generos', 'Codigo', ['Genero', 'Codigo']],
+            'estilo' => ['produtos_estilos', 'Codigo', ['Descricao', 'Codigo']],
+            'origem' => ['st_origem', 'Codigo', ['Codigo', 'Descricao']],
+            'cst_icms' => ['st_icms', 'Codigo', ['Codigo', 'Descricao']],
+            'cst_pis' => ['st_pis', 'Codigo', ['Codigo', 'Descricao']],
+            'cst_cofins' => ['st_cofins', 'Codigo', ['Codigo', 'Descricao']],
+            'cst_ipi' => ['st_ipi', 'Codigo', ['Codigo', 'Descricao']],
+            'cfop' => ['cfops', 'CFOP', ['CFOP', 'Descricao']],
+            'cfop_propria' => ['cfops', 'CFOP', ['CFOP', 'Descricao']],
+        ];
+        foreach ($options as $field => [$table, $idColumn, $textColumns]) {
+            $option = pc_domain_value($table, $idColumn, $textColumns, $master[$field]);
+            $master[$field . '_text'] = $option['text'] ?? $master[$field];
+        }
+    }
+
+    $stmt = db()->prepare("SELECT Distribuidora, PrecoCheio, SetorLaranja FROM produtos WHERE Distribuidora LIKE ? ESCAPE '!'");
+    $stmt->execute([strtr($reference, ['!' => '!!', '%' => '!%', '_' => '!_']) . '%']);
+    return ['master' => $master, 'registered' => $stmt->fetchAll()];
 }
 
 function pc_build_preview(int $pedidoId): array
@@ -476,7 +520,9 @@ function pc_build_preview(int $pedidoId): array
                 'cp_compras_itens_id' => (int) $row['item_id'],
                 'referencia_fornecedor' => (string) $row['referencia_fornecedor'],
                 'r1' => (string) $pedido['Fornecedor_id'],
+                'r1_text' => pc_fix_text_encoding($pedido['fornecedor_nome']),
                 'r2' => $categoria,
+                'r2_text' => pc_fix_text_encoding($row['categoria_nome']),
                 'r3' => '',
                 'referencia_master' => '',
                 'codigo_fornecdor' => (string) $row['referencia_fornecedor'],
@@ -505,7 +551,7 @@ function pc_build_preview(int $pedidoId): array
         }
         $tamanhoOrigem = pc_trim($row['tamanho'] ?? '');
         $tamanhoOption = pc_domain_value('produtos_tamanho', 'Codigo', ['Codigo', 'Nome'], $tamanhoOrigem);
-        $corCodigoKs = pc_trim($row['cor_codigo_ks'] ?? '');
+        $corCodigoKs = pc_trim($row['cor_codigo_ks'] ?? '') ?: '99';
         $corOption = pc_domain_value('produtos_cor', 'Codigo', ['Codigo', 'Nome'], $corCodigoKs);
         $groups[$key]['items'][$itemKey]['products'][] = [
             'compras_itens_tamanho_id' => (int) $row['tamanho_id'],
@@ -514,8 +560,8 @@ function pc_build_preview(int $pedidoId): array
             'tamanho' => $tamanhoOption['id'] ?? $tamanhoOrigem,
             'tamanho_text' => $tamanhoOption['text'] ?? '',
             'tamanho_origem' => $tamanhoOrigem,
-            'cor' => $corOption['id'] ?? '',
-            'cor_text' => $corOption['text'] ?? '',
+            'cor' => $corOption['id'] ?? $corCodigoKs,
+            'cor_text' => $corOption['text'] ?? $corCodigoKs,
             'cor_origem' => pc_fix_text_encoding($row['cor'] ?? ''),
             'referencia' => '',
             'sku' => (string) ($row['sku'] ?? ''),
@@ -597,10 +643,12 @@ function pc_load_pre_cadastro(int $preCadastroId): array
     }
 
     $stmt = db()->prepare(
-        "SELECT *
-           FROM pre_cadastro_item
-          WHERE pre_cadastro_id = :id
-          ORDER BY id"
+        "SELECT i.*, f.NomeFornecedor AS fornecedor_nome, cat.TipoProduto AS categoria_nome
+           FROM pre_cadastro_item i
+           LEFT JOIN produtos_fornecedor f ON f.Codigo = i.r1
+           LEFT JOIN produtos_categorias cat ON cat.Codigo = i.r2
+          WHERE i.pre_cadastro_id = :id
+          ORDER BY i.id"
     );
     $stmt->execute(['id' => $preCadastroId]);
     $itemsRows = $stmt->fetchAll();
@@ -667,7 +715,9 @@ function pc_load_pre_cadastro(int $preCadastroId): array
             'cp_compras_itens_id' => (int) $itemRow['cp_compras_itens_id'],
             'referencia_fornecedor' => (string) $itemRow['referencia_fornecedor'],
             'r1' => (string) ($itemRow['r1'] ?? ''),
+            'r1_text' => pc_fix_text_encoding($itemRow['fornecedor_nome']),
             'r2' => (string) ($itemRow['r2'] ?? ''),
+            'r2_text' => pc_fix_text_encoding($itemRow['categoria_nome']),
             'r3' => (string) ($itemRow['r3'] ?? ''),
             'referencia_master' => (string) ($itemRow['referencia_master'] ?? ''),
             'codigo_fornecdor' => (string) $itemRow['codigo_fornecdor'],
@@ -746,8 +796,8 @@ function pc_load_pre_cadastro(int $preCadastroId): array
                 'preco_compra' => (float) $productRow['preco_compra'],
                 'preco_atacado' => (float) $productRow['preco_atacado'],
                 'preco_varejo' => (float) $productRow['preco_varejo'],
-                'setor_laranja' => (string) $itemRow['setor_laranja'],
-                'preco_cheio' => (string) $itemRow['preco_cheio'],
+                'setor_laranja' => (string) ($productRow['setor_laranja'] ?? $itemRow['setor_laranja']),
+                'preco_cheio' => (string) ($productRow['preco_cheio'] ?? $itemRow['preco_cheio']),
                 'valor_total_produto' => (float) $productRow['qtde'] * (float) $productRow['preco_compra'],
             ];
         }
@@ -794,9 +844,11 @@ function pc_recalc_group(array &$group): void
             $sumFranqueado += $q * (float) $product['preco_atacado'];
             $sumLoja += $q * (float) $product['preco_varejo'];
         }
-        $item['preco_compra'] = $totalQtde > 0 ? round($sumCompra / $totalQtde, 2) : 0;
-        $item['preco_compra_tabela'] = $totalQtde > 0 ? round($sumFranqueado / $totalQtde, 2) : 0;
-        $item['preco_venda_tabela'] = $totalQtde > 0 ? round($sumLoja / $totalQtde, 2) : 0;
+        if (empty($item['catalog_master'])) {
+            $item['preco_compra'] = $totalQtde > 0 ? round($sumCompra / $totalQtde, 2) : 0;
+            $item['preco_compra_tabela'] = $totalQtde > 0 ? round($sumFranqueado / $totalQtde, 2) : 0;
+            $item['preco_venda_tabela'] = $totalQtde > 0 ? round($sumLoja / $totalQtde, 2) : 0;
+        }
     }
     unset($item);
     $group['Itens'] = count($itemIds);
@@ -820,15 +872,22 @@ function pc_product_reference(array $item, array $product): string
         pc_trim($product['tamanho'] ?? '') . pc_trim($product['cor'] ?? '');
 }
 
-function pc_merge_duplicate_product(array &$target, array $product): void
+function pc_merge_duplicate_product(array &$target, array $product, array $item): void
 {
     $target['qtde'] = pc_decimal($target['qtde'] ?? 0) + pc_decimal($product['qtde'] ?? 0);
-    foreach (['preco_fornecedor', 'preco_compra', 'preco_atacado', 'preco_varejo'] as $priceField) {
+    foreach (['preco_fornecedor', 'preco_compra', 'preco_varejo'] as $priceField) {
         $target[$priceField] = max(
             pc_decimal($target[$priceField] ?? 0),
             pc_decimal($product[$priceField] ?? 0)
         );
     }
+    $target['preco_atacado_anterior'] = max(
+        pc_decimal($target['preco_atacado_anterior'] ?? $target['preco_atacado'] ?? 0),
+        pc_decimal($product['preco_atacado_anterior'] ?? $product['preco_atacado'] ?? 0)
+    );
+    $target['preco_cheio'] = pc_trim($item['preco_cheio'] ?? '') ?: 'N';
+    $target['setor_laranja'] = pc_trim($item['setor_laranja'] ?? '') ?: 'N';
+    $target['preco_atacado'] = $target['preco_cheio'] === 'S' ? $target['preco_varejo'] : $target['preco_atacado_anterior'];
     if (pc_trim($target['sku'] ?? '') === '' && pc_trim($product['sku'] ?? '') !== '') {
         $target['sku'] = pc_trim($product['sku']);
     }
@@ -842,64 +901,33 @@ function pc_aggregate_duplicate_products(array &$groups): void
 {
     foreach ($groups as &$group) {
         $referenceMap = [];
-        foreach (($group['items'] ?? []) as $itemIndex => &$item) {
-            if (!pc_item_agrupar_cores_duplicadas($item) || empty($item['products']) || !is_array($item['products'])) {
-                foreach (($item['products'] ?? []) as $productIndex => $product) {
-                    $referencia = pc_product_reference($item, $product);
-                    if ($referencia !== '' && !isset($referenceMap[$referencia])) {
-                        $referenceMap[$referencia] = [$itemIndex, $productIndex];
-                    }
-                }
-                continue;
-            }
-
-            $aggregated = [];
-            $order = [];
-            foreach ($item['products'] as $product) {
-                $key = pc_product_reference($item, $product);
-                if ($key === '') {
-                    $key = pc_trim($product['tamanho'] ?? '') . '|' . pc_trim($product['cor'] ?? '');
-                }
-
-                if (!isset($aggregated[$key])) {
-                    $product['qtde'] = pc_decimal($product['qtde'] ?? 0);
-                    $product['preco_fornecedor'] = pc_decimal($product['preco_fornecedor'] ?? 0);
-                    $product['preco_compra'] = pc_decimal($product['preco_compra'] ?? 0);
-                    $product['preco_atacado'] = pc_decimal($product['preco_atacado'] ?? 0);
-                    $product['preco_varejo'] = pc_decimal($product['preco_varejo'] ?? 0);
-                    $product['valor_total_produto'] = round($product['qtde'] * $product['preco_compra'], 2);
-                    $aggregated[$key] = $product;
-                    $order[] = $key;
+        foreach (($group['items'] ?? []) as $itemIndex => $item) {
+            $mergeDuplicates = pc_item_agrupar_cores_duplicadas($item);
+            foreach (($item['products'] ?? []) as $productIndex => $product) {
+                if (pc_trim($product['tamanho'] ?? '') === '' || pc_trim($product['cor'] ?? '') === '') {
                     continue;
                 }
-
-                pc_merge_duplicate_product($aggregated[$key], $product);
-            }
-
-            $item['products'] = array_map(static fn(string $key): array => $aggregated[$key], $order);
-            foreach ($item['products'] as $productIndex => $product) {
                 $referencia = pc_product_reference($item, $product);
-                if ($referencia === '') {
-                    continue;
-                }
                 if (!isset($referenceMap[$referencia])) {
                     $referenceMap[$referencia] = [$itemIndex, $productIndex];
                     continue;
                 }
-                [$targetItemIndex, $targetProductIndex] = $referenceMap[$referencia];
-                if (!isset($group['items'][$targetItemIndex]['products'][$targetProductIndex])) {
-                    $referenceMap[$referencia] = [$itemIndex, $productIndex];
+                if (!$mergeDuplicates) {
                     continue;
                 }
-                pc_merge_duplicate_product($group['items'][$targetItemIndex]['products'][$targetProductIndex], $product);
-                unset($item['products'][$productIndex]);
+                [$targetItemIndex, $targetProductIndex] = $referenceMap[$referencia];
+                $targetItem = &$group['items'][$targetItemIndex];
+                pc_merge_duplicate_product($targetItem['products'][$targetProductIndex], $product, $targetItem);
+                unset($targetItem, $group['items'][$itemIndex]['products'][$productIndex]);
             }
-            $item['products'] = array_values($item['products']);
         }
-        unset($item);
         $group['items'] = array_values(array_filter($group['items'] ?? [], static function (array $item): bool {
             return !pc_item_agrupar_cores_duplicadas($item) || !empty($item['products']);
         }));
+        foreach ($group['items'] as &$item) {
+            $item['products'] = array_values($item['products'] ?? []);
+        }
+        unset($item);
         pc_recalc_group($group);
     }
     unset($group);
@@ -915,9 +943,10 @@ function pc_required_value(array $row, string $field, string $label, array &$err
     return $text;
 }
 
-function pc_validate_item_fields(array $item, array &$errors, string $prefix): void
+function pc_validate_item_fields(array $item, array &$errors, string $prefix, bool $catalogMaster = false): void
 {
-    foreach (PC_CAMPOS_OBRIGATORIOS_ITEM as $field => $label) {
+    $fields = $catalogMaster ? array_intersect_key(PC_CAMPOS_OBRIGATORIOS_ITEM, array_flip(['r1', 'r2', 'r3'])) : PC_CAMPOS_OBRIGATORIOS_ITEM;
+    foreach ($fields as $field => $label) {
         $value = pc_required_value($item, $field, $label, $errors, $prefix);
         if ($value === '') {
             continue;
@@ -931,22 +960,34 @@ function pc_validate_item_fields(array $item, array &$errors, string $prefix): v
     }
 }
 
-function pc_validate_and_prepare_payload(array &$groups, int $excludePreCadastroId = 0): array
+function pc_validate_and_prepare_payload(array &$groups): array
 {
     $errors = [];
-    foreach ($groups as $gIndex => $group) {
+    $masterStmt = db()->prepare('SELECT * FROM produtos_cab WHERE Referencia = ?');
+    foreach ($groups as $gIndex => &$group) {
         $label = 'Grupo ' . ($gIndex + 1);
         if (empty($group['items'])) {
             $errors[] = "$label: informe ao menos um item.";
+            continue;
         }
-        foreach (($group['items'] ?? []) as $iIndex => $item) {
+        foreach ($group['items'] as $iIndex => &$item) {
             $itemLabel = $label . ', item ' . ($iIndex + 1) . ' (' . pc_trim($item['referencia_fornecedor'] ?? '') . ')';
-            pc_validate_item_fields($item, $errors, $itemLabel);
+            $reference = pc_trim($item['r1'] ?? '') . pc_trim($item['r2'] ?? '') . pc_trim($item['r3'] ?? '');
+            $masterStmt->execute([$reference]);
+            $master = $masterStmt->fetch();
+            $masterStmt->closeCursor();
+            $item['catalog_master'] = (bool) $master;
+            if ($master) {
+                $item = array_replace($item, pc_catalog_master_data($master));
+            }
+            pc_validate_item_fields($item, $errors, $itemLabel, $item['catalog_master']);
             if (empty($item['products'])) {
                 $errors[] = "$itemLabel: informe ao menos uma variação.";
             }
         }
+        unset($item);
     }
+    unset($group);
     if ($errors) {
         return $errors;
     }
@@ -955,7 +996,8 @@ function pc_validate_and_prepare_payload(array &$groups, int $excludePreCadastro
     pc_aggregate_duplicate_products($groups);
     $payloadRefs = [];
     $pedidoStmt = db()->prepare("SELECT status_id FROM cp_compras WHERE id = :id LIMIT 1");
-    foreach ($groups as $gIndex => $group) {
+    $variantStmt = db()->prepare('SELECT PrecoCheio, SetorLaranja FROM produtos WHERE Distribuidora = ?');
+    foreach ($groups as $gIndex => &$group) {
         $label = 'Grupo ' . ($gIndex + 1);
         foreach (['cp_compras_id', 'cd_id', 'empresa_id', 'fornecedor_id', 'Categoria'] as $field) {
             if (pc_trim($group[$field] ?? '') === '') {
@@ -974,7 +1016,7 @@ function pc_validate_and_prepare_payload(array &$groups, int $excludePreCadastro
         if (!pc_exists('produtos_categorias', 'Codigo', $group['Categoria'] ?? '')) {
             $errors[] = "$label: categoria invalida.";
         }
-        foreach (($group['items'] ?? []) as $iIndex => $item) {
+        foreach ($group['items'] as $iIndex => &$item) {
             $itemLabel = $label . ', item ' . ($iIndex + 1) . ' (' . pc_trim($item['referencia_fornecedor'] ?? '') . ')';
             if (pc_trim($item['r2'] ?? '') !== '' && !pc_exists('produtos_categorias', 'Codigo', $item['r2'])) {
                 $errors[] = "$itemLabel: categoria R2 invalida.";
@@ -983,13 +1025,10 @@ function pc_validate_and_prepare_payload(array &$groups, int $excludePreCadastro
             if (strlen($refMaster) > 8) {
                 $errors[] = "$itemLabel: referencia master maior que 8 caracteres.";
             }
-            if (pc_trim($item['r1'] ?? '') !== '' && pc_trim($item['r2'] ?? '') !== '' && pc_trim($item['r3'] ?? '') !== '' && pc_product_master_exists($refMaster)) {
-                $errors[] = "$itemLabel: referencia master $refMaster ja existe no cadastro de produtos.";
-            }
-            if (pc_trim($item['ncm'] ?? '') !== '' && !pc_exists('cests_ncm', 'ncm', $item['ncm'])) {
+            if (!$item['catalog_master'] && pc_trim($item['ncm'] ?? '') !== '' && !pc_exists('cests_ncm', 'ncm', $item['ncm'])) {
                 $errors[] = "$itemLabel: NCM invalido.";
             }
-            foreach (($item['products'] ?? []) as $pIndex => $product) {
+            foreach ($item['products'] as $pIndex => &$product) {
                 $produtoLabel = $itemLabel . ', produto ' . ($pIndex + 1);
                 foreach (['tamanho', 'cor'] as $field) {
                     if (pc_trim($product[$field] ?? '') === '') {
@@ -1004,12 +1043,22 @@ function pc_validate_and_prepare_payload(array &$groups, int $excludePreCadastro
                     $errors[] = "$produtoLabel: referencia $referencia duplicada no envio.";
                 }
                 $payloadRefs[$referencia] = true;
-                if (pc_reference_exists($referencia, $excludePreCadastroId)) {
-                    $errors[] = "$produtoLabel: referencia $referencia ja existe.";
+                if ($item['catalog_master']) {
+                    $variantStmt->execute([$referencia]);
+                    $variant = $variantStmt->fetch();
+                    $variantStmt->closeCursor();
+                    if ($variant) {
+                        $product['preco_cheio'] = pc_trim($variant['PrecoCheio']) ?: 'N';
+                        $product['setor_laranja'] = pc_trim($variant['SetorLaranja']) ?: 'N';
+                        $product['preco_atacado'] = $product['preco_atacado_anterior'] ?? $product['preco_atacado'] ?? 0;
+                    }
                 }
             }
+            unset($product);
         }
+        unset($item);
     }
+    unset($group);
     return $errors;
 }
 
@@ -1069,10 +1118,10 @@ function pc_insert_all(array $groups): array
         $proStmt = db()->prepare(
             "INSERT INTO pre_cadastro_item_pro
                 (pre_cadastro_item_id, referencia_master, tamanho, cor, referencia, sku, qtde, preco_fornecedor,
-                 preco_compra, preco_atacado, preco_varejo)
+                 preco_compra, preco_atacado, preco_varejo, preco_cheio, setor_laranja)
              VALUES
                 (:pre_cadastro_item_id, :referencia_master, :tamanho, :cor, :referencia, :sku, :qtde, :preco_fornecedor,
-                 :preco_compra, :preco_atacado, :preco_varejo)"
+                 :preco_compra, :preco_atacado, :preco_varejo, :preco_cheio, :setor_laranja)"
         );
 
         foreach ($groups as $group) {
@@ -1160,6 +1209,8 @@ function pc_insert_all(array $groups): array
                         'preco_compra' => pc_decimal($product['preco_compra'] ?? 0),
                         'preco_atacado' => pc_decimal($product['preco_atacado'] ?? 0),
                         'preco_varejo' => pc_decimal($product['preco_varejo'] ?? 0),
+                        'preco_cheio' => pc_null_if_empty($product['preco_cheio'] ?? null),
+                        'setor_laranja' => pc_null_if_empty($product['setor_laranja'] ?? null),
                     ]);
                     $created['products']++;
                 }
@@ -1182,7 +1233,7 @@ function pc_update_all(int $preCadastroId, array $groups): array
         api_response(false, ['message' => 'Pre-cadastro consolidado nao pode ser editado.'], 422);
     }
 
-    $errors = pc_validate_and_prepare_payload($groups, $preCadastroId);
+    $errors = pc_validate_and_prepare_payload($groups);
     if ($errors) {
         api_response(false, ['message' => 'Corrija as inconsistencias antes de gravar.', 'errors' => $errors], 422);
     }
@@ -1271,10 +1322,10 @@ function pc_update_all(int $preCadastroId, array $groups): array
         $proStmt = db()->prepare(
             "INSERT INTO pre_cadastro_item_pro
                 (pre_cadastro_item_id, referencia_master, tamanho, cor, referencia, sku, qtde, preco_fornecedor,
-                 preco_compra, preco_atacado, preco_varejo)
+                 preco_compra, preco_atacado, preco_varejo, preco_cheio, setor_laranja)
              VALUES
                 (:pre_cadastro_item_id, :referencia_master, :tamanho, :cor, :referencia, :sku, :qtde, :preco_fornecedor,
-                 :preco_compra, :preco_atacado, :preco_varejo)"
+                 :preco_compra, :preco_atacado, :preco_varejo, :preco_cheio, :setor_laranja)"
         );
 
         foreach ($group['items'] as $item) {
@@ -1339,6 +1390,8 @@ function pc_update_all(int $preCadastroId, array $groups): array
                     'preco_compra' => pc_decimal($product['preco_compra'] ?? 0),
                     'preco_atacado' => pc_decimal($product['preco_atacado'] ?? 0),
                     'preco_varejo' => pc_decimal($product['preco_varejo'] ?? 0),
+                    'preco_cheio' => pc_null_if_empty($product['preco_cheio'] ?? null),
+                    'setor_laranja' => pc_null_if_empty($product['setor_laranja'] ?? null),
                 ]);
                 $created['products']++;
             }
@@ -1368,13 +1421,9 @@ function pc_validate_consolidacao(array $header, array $items, array $productsBy
     $gradeRefs = [];
     foreach ($items as $index => $item) {
         $prefix = 'Item ' . ($index + 1) . ' (' . pc_trim($item['referencia_fornecedor'] ?? '') . ')';
-        pc_validate_item_fields($item, $errors, $prefix);
+        $masterExists = pc_product_master_exists(pc_trim($item['referencia_master'] ?? ''));
+        pc_validate_item_fields($item, $errors, $prefix, $masterExists);
         pc_required_value($item, 'referencia_master', 'Referência master', $errors, $prefix);
-
-        $refMaster = pc_trim($item['referencia_master'] ?? '');
-        if ($refMaster !== '' && pc_product_master_exists($refMaster)) {
-            $errors[] = "$prefix: referencia master $refMaster ja existe no cadastro de produtos.";
-        }
 
         $products = $productsByItem[(int) $item['id']] ?? [];
         if (!$products) {
@@ -1395,10 +1444,12 @@ function pc_validate_consolidacao(array $header, array $items, array $productsBy
                     $errors[] = "$gradePrefix: referencia $referencia duplicada no pre-cadastro.";
                 }
                 $gradeRefs[$referencia] = true;
-                if (pc_exists('produtos_cab_grade', 'Distribuidora', $referencia)) {
+                if (pc_produto_codigo_por_distribuidora($referencia) !== null) {
+                    if (!$masterExists) {
+                        $errors[] = "$gradePrefix: referencia $referencia ja existe no cadastro de produtos sem a referencia master.";
+                    }
+                } elseif (pc_exists('produtos_cab_grade', 'Distribuidora', $referencia)) {
                     $errors[] = "$gradePrefix: referencia $referencia ja existe na grade de produtos.";
-                } elseif (pc_produto_codigo_por_distribuidora($referencia) !== null) {
-                    $errors[] = "$gradePrefix: referencia $referencia ja existe no cadastro de produtos.";
                 }
             }
         }
@@ -1476,6 +1527,10 @@ function pc_gravar_fotos_produtos(PDO $pdo, array $header, array $items, string 
     $insertPhoto = $pdo->prepare(
         "INSERT INTO $schema.produtos_fotos_multi (Referencia, Foto, filename, Externo) VALUES (?, ?, ?, ?)"
     );
+    $catalogSequence = $pdo->prepare('SELECT COALESCE(MAX(Sequencia), 0) FROM produtos_fotos WHERE Referencia = ?');
+    $insertCatalogPhoto = $pdo->prepare(
+        'INSERT INTO produtos_fotos (Referencia, Sequencia, Foto, Usuario, Inclusao) VALUES (?, ?, ?, ?, ?)'
+    );
     $markCab = $pdo->prepare('UPDATE produtos_cab SET Foto = 1 WHERE Referencia = ?');
     $markGrade = $pdo->prepare('UPDATE produtos_cab_grade SET Foto = 1 WHERE Referencia = ?');
     $markProducts = $pdo->prepare(
@@ -1483,6 +1538,7 @@ function pc_gravar_fotos_produtos(PDO $pdo, array $header, array $items, string 
     );
 
     $count = 0;
+    $date = date('Y-m-d');
     foreach ($items as $item) {
         $reference = pc_trim($item['referencia_master']);
         $purchaseItem->execute([(int) $item['cp_compras_itens_id'], $pedidoId]);
@@ -1493,7 +1549,7 @@ function pc_gravar_fotos_produtos(PDO $pdo, array $header, array $items, string 
         }
         $context = [$pedidoId, pc_trim($originItem['Fornecedor_id']), pc_trim($originItem['referencia_fornecedor'])];
         $source->execute(array_merge($context, $context));
-        $hasHeader = false;
+        $sequence = null;
         foreach ($source as $photo) {
             $encoded = preg_replace('/\Adata:image\/[^;,]+;base64,/i', '', trim((string) $photo['foto']));
             $encoded = preg_replace('/\s+/', '', $encoded);
@@ -1505,9 +1561,7 @@ function pc_gravar_fotos_produtos(PDO $pdo, array $header, array $items, string 
             if ($image === false) {
                 throw new RuntimeException("A referência $reference tem uma foto de compra inválida.");
             }
-            $encoded = base64_encode($bytes);
-
-            if (!$hasHeader) {
+            if ($sequence === null) {
                 if (strlen($reference) !== 8) {
                     throw new RuntimeException("A referência master $reference deve ter 8 caracteres para receber fotos.");
                 }
@@ -1515,10 +1569,21 @@ function pc_gravar_fotos_produtos(PDO $pdo, array $header, array $items, string 
                 $exists = $headerExists->fetchColumn() !== false;
                 $headerExists->closeCursor();
                 if (!$exists) {
-                    $insertHeader->execute([$reference, $usuario, date('Y-m-d')]);
+                    $insertHeader->execute([$reference, $usuario, $date]);
                 }
-                $hasHeader = true;
+                $catalogSequence->execute([$reference]);
+                $sequence = (int) $catalogSequence->fetchColumn();
+                $catalogSequence->closeCursor();
             }
+
+            // A aba Fotos do cadastro lê a imagem binária do banco principal.
+            $insertCatalogPhoto->bindValue(1, $reference);
+            $insertCatalogPhoto->bindValue(2, ++$sequence, PDO::PARAM_INT);
+            $insertCatalogPhoto->bindValue(3, $bytes, PDO::PARAM_LOB);
+            $insertCatalogPhoto->bindValue(4, $usuario);
+            $insertCatalogPhoto->bindValue(5, $date);
+            $insertCatalogPhoto->execute();
+            $count++;
 
             $external = (int) $photo['externo'];
             $origin = $external ? 'fornecedor' : 'kidstok';
@@ -1528,12 +1593,15 @@ function pc_gravar_fotos_produtos(PDO $pdo, array $header, array $items, string 
             $exists = $photoExists->fetchColumn() !== false;
             $photoExists->closeCursor();
             if (!$exists) {
-                $insertPhoto->execute([$reference, $encoded, $filename, $external]);
-                $count++;
+                $insertPhoto->bindValue(1, $reference);
+                $insertPhoto->bindValue(2, $bytes, PDO::PARAM_LOB);
+                $insertPhoto->bindValue(3, $filename);
+                $insertPhoto->bindValue(4, $external, PDO::PARAM_INT);
+                $insertPhoto->execute();
             }
         }
         $source->closeCursor();
-        if ($hasHeader) {
+        if ($sequence !== null) {
             $markCab->execute([$reference]);
             $markGrade->execute([$reference]);
             $markProducts->execute([$reference]);
@@ -1550,6 +1618,7 @@ function pc_consolidar_pre_cadastro(int $preCadastroId): array
     }
 
     $created = ['produtos_cab' => 0, 'produtos_cab_grade' => 0, 'produtos' => 0, 'fotos' => 0];
+    $existingProducts = 0;
     $pdo = db();
     $lockName = 'allop_produtos_' . DB_NAME;
     $locked = false;
@@ -1584,6 +1653,7 @@ function pc_consolidar_pre_cadastro(int $preCadastroId): array
         $now = date('Y-m-d H:i:s');
         $workflow = new ProdutosWorkflow($pdo, $usuario);
 
+        $loadCab = $pdo->prepare('SELECT * FROM produtos_cab WHERE Referencia = ? FOR UPDATE');
         $cabStmt = $pdo->prepare(
             "INSERT INTO produtos_cab
                 (Referencia, Fornecedor, CodFornecedor, CodFornecedorR3, Categoria, Grupo, GrupoCategoria,
@@ -1619,12 +1689,28 @@ function pc_consolidar_pre_cadastro(int $preCadastroId): array
                  :Status, :Inclusao, :Alteracao, :Usuario, :Consolidado, :CodigoAlternativo, :Estilo, :Foto)"
         );
 
+        $newMasters = [];
+        $itemsWithNewMasters = [];
+        $masterColors = [];
+        $masterSizes = [];
+        foreach ($items as $item) {
+            $masterReference = pc_trim($item['referencia_master']);
+            foreach ($productsByItem[(int) $item['id']] ?? [] as $product) {
+                $masterColors[$masterReference][] = pc_trim($product['cor']);
+                $masterSizes[$masterReference][] = pc_trim($product['tamanho']);
+            }
+        }
         foreach ($items as $item) {
             $products = $productsByItem[(int) $item['id']] ?? [];
-            $cores = array_values(array_unique(array_map(static fn(array $product): string => pc_trim($product['cor'] ?? ''), $products)));
-            $tamanhos = array_values(array_unique(array_map(static fn(array $product): string => pc_trim($product['tamanho'] ?? ''), $products)));
+            $masterReference = pc_trim($item['referencia_master']);
+            $loadCab->execute([$masterReference]);
+            $existingCab = $loadCab->fetch();
+            $loadCab->closeCursor();
+            if ($existingCab && !isset($newMasters[$masterReference])) {
+                $item = array_replace($item, pc_catalog_master_data($existingCab));
+            }
             $base = [
-                'Referencia' => pc_trim($item['referencia_master']),
+                'Referencia' => $masterReference,
                 'Fornecedor' => pc_trim($item['r1']),
                 'CodFornecedor' => pc_trim($item['codigo_fornecdor']),
                 'CodFornecedorR3' => pc_trim($item['r3']),
@@ -1662,30 +1748,45 @@ function pc_consolidar_pre_cadastro(int $preCadastroId): array
                 'Usuario' => $usuario,
                 'Consolidado' => 'S',
                 'Estilo' => (int) ($item['estilo'] ?? 0),
-                'Foto' => 0,
+                'Foto' => (int) ($existingCab['Foto'] ?? 0),
             ];
 
-            $cabStmt->execute($base + [
-                'Cor' => implode(',', array_filter($cores, static fn(string $value): bool => $value !== '')),
-                'Tamanho' => implode(',', array_filter($tamanhos, static fn(string $value): bool => $value !== '')),
-                'PrecoCompra' => pc_decimal($item['preco_compra'] ?? 0),
-                'PrecoCompraTabela' => pc_decimal($item['preco_compra_tabela'] ?? 0),
-                'PrecoVendaTabela' => pc_decimal($item['preco_venda_tabela'] ?? 0),
-            ]);
-            $created['produtos_cab']++;
+            if (!$existingCab) {
+                $cabStmt->execute($base + [
+                    'Cor' => implode(',', array_unique($masterColors[$masterReference])),
+                    'Tamanho' => implode(',', array_unique($masterSizes[$masterReference])),
+                    'PrecoCompra' => pc_decimal($item['preco_compra'] ?? 0),
+                    'PrecoCompraTabela' => pc_decimal($item['preco_compra_tabela'] ?? 0),
+                    'PrecoVendaTabela' => pc_decimal($item['preco_venda_tabela'] ?? 0),
+                ]);
+                $created['produtos_cab']++;
+                $newMasters[$masterReference] = true;
+            }
+            if (isset($newMasters[$masterReference])) {
+                $itemsWithNewMasters[] = $item;
+            }
 
             foreach ($products as $product) {
-                $grade = $base + [
-                    'Distribuidora' => pc_trim($product['referencia']),
-                    'GTIN' => '',
-                    'Cor' => pc_trim($product['cor']),
-                    'Tamanho' => pc_trim($product['tamanho']),
+                $referencia = pc_trim($product['referencia']);
+                $prices = [
                     'PrecoVendaTabela' => pc_decimal($product['preco_varejo'] ?? 0),
                     'PrecoCompraTabela' => pc_decimal($product['preco_atacado'] ?? 0),
                     'PrecoCompra' => pc_decimal($product['preco_compra'] ?? 0),
-                    'LocalFisico' => null,
-                    'CodigoAlternativo' => pc_cut(pc_trim($product['sku'] ?? ''), 0, 20),
                 ];
+                if ($existingCab && $workflow->updateExistingProductPrices($referencia, $prices, $now)) {
+                    $existingProducts++;
+                    continue;
+                }
+                $grade = [
+                    'Distribuidora' => $referencia,
+                    'GTIN' => '',
+                    'Cor' => pc_trim($product['cor']),
+                    'Tamanho' => pc_trim($product['tamanho']),
+                    'LocalFisico' => null,
+                    'CodigoAlternativo' => '',
+                    'PrecoCheio' => pc_null_if_empty($product['preco_cheio'] ?? null) ?? $base['PrecoCheio'],
+                    'SetorLaranja' => pc_null_if_empty($product['setor_laranja'] ?? null) ?? $base['SetorLaranja'],
+                ] + $prices + $base;
                 $gradeStmt->execute($grade);
                 $created['produtos_cab_grade']++;
                 $workflow->insertProductFromGrade($grade);
@@ -1693,7 +1794,9 @@ function pc_consolidar_pre_cadastro(int $preCadastroId): array
             }
         }
 
-        $created['fotos'] = pc_gravar_fotos_produtos($pdo, $header, $items, $usuario);
+        if ($itemsWithNewMasters) {
+            $created['fotos'] = pc_gravar_fotos_produtos($pdo, $header, $itemsWithNewMasters, $usuario);
+        }
         $stmt = $pdo->prepare("UPDATE pre_cadastro SET consolidado = 1 WHERE id = :id");
         $stmt->execute(['id' => $preCadastroId]);
         $pdo->commit();
@@ -1709,7 +1812,11 @@ function pc_consolidar_pre_cadastro(int $preCadastroId): array
         }
     }
 
-    return [200, ['message' => 'Pre-cadastro consolidado com sucesso.', 'created' => $created]];
+    return [200, [
+        'message' => 'Pré-cadastro consolidado com sucesso.',
+        'created' => $created,
+        'processed' => $created['produtos'] + $existingProducts,
+    ]];
 }
 
 function pc_prepare_pre_cadastro_history_tables(): void
@@ -1719,47 +1826,19 @@ function pc_prepare_pre_cadastro_history_tables(): void
     pc_ensure_history_table('pre_cadastro_item_pro', 'pre_cadastro_item_pro_hst');
 }
 
-function pc_insert_history_header(int $preCadastroId): int
+function pc_prepare_history_insert(string $table, string $sourceColumn = 'id', ?string $parentColumn = null): PDOStatement
 {
-    $columns = pc_common_columns('pre_cadastro', 'pre_cadastro_hst');
+    $historyTable = $table . '_hst';
+    $columns = array_diff(pc_common_columns($table, $historyTable), ['id']);
     $columnList = pc_column_list($columns);
-    $stmt = db()->prepare(
-        "INSERT INTO pre_cadastro_hst ($columnList)
-         SELECT $columnList
-           FROM pre_cadastro
-          WHERE id = :id"
+    $selectColumns = implode(', ', array_map(
+        static fn(string $column): string => $column === $parentColumn ? ':history_parent_id' : "`$column`",
+        $columns
+    ));
+    return db()->prepare(
+        "INSERT INTO `$historyTable` ($columnList)
+         SELECT $selectColumns FROM `$table` WHERE `$sourceColumn` = :source_id"
     );
-    $stmt->execute(['id' => $preCadastroId]);
-    return $stmt->rowCount();
-}
-
-function pc_insert_history_items(int $preCadastroId): int
-{
-    $columns = pc_common_columns('pre_cadastro_item', 'pre_cadastro_item_hst');
-    $columnList = pc_column_list($columns);
-    $stmt = db()->prepare(
-        "INSERT INTO pre_cadastro_item_hst ($columnList)
-         SELECT $columnList
-           FROM pre_cadastro_item
-          WHERE pre_cadastro_id = :id"
-    );
-    $stmt->execute(['id' => $preCadastroId]);
-    return $stmt->rowCount();
-}
-
-function pc_insert_history_products(int $preCadastroId): int
-{
-    $columns = pc_common_columns('pre_cadastro_item_pro', 'pre_cadastro_item_pro_hst');
-    $selectColumns = implode(', ', array_map(static fn(string $column): string => "pro.`$column`", $columns));
-    $stmt = db()->prepare(
-        "INSERT INTO pre_cadastro_item_pro_hst (" . pc_column_list($columns) . ")
-         SELECT $selectColumns
-           FROM pre_cadastro_item_pro pro
-           INNER JOIN pre_cadastro_item item ON item.id = pro.pre_cadastro_item_id
-          WHERE item.pre_cadastro_id = :id"
-    );
-    $stmt->execute(['id' => $preCadastroId]);
-    return $stmt->rowCount();
 }
 
 function pc_mover_pre_cadastro_historico_transacao(int $preCadastroId): array
@@ -1772,19 +1851,34 @@ function pc_mover_pre_cadastro_historico_transacao(int $preCadastroId): array
         throw new RuntimeException('Pre-cadastro nao encontrado.');
     }
 
-    $moved['products'] = pc_insert_history_products($preCadastroId);
-    $moved['items'] = pc_insert_history_items($preCadastroId);
-    $moved['pre_cadastro'] = pc_insert_history_header($preCadastroId);
-
+    // As tabelas de historico tem numeracao propria. Os filhos usam os novos IDs dos pais.
+    $insertHeader = pc_prepare_history_insert('pre_cadastro');
+    $insertHeader->execute(['source_id' => $preCadastroId]);
+    $moved['pre_cadastro'] = $insertHeader->rowCount();
     if ($moved['pre_cadastro'] !== 1) {
         throw new RuntimeException('Nao foi possivel mover o cabecalho para o historico.');
     }
+    $historyHeaderId = db()->lastInsertId();
+
+    $items = db()->prepare('SELECT id FROM pre_cadastro_item WHERE pre_cadastro_id = :id ORDER BY id');
+    $items->execute(['id' => $preCadastroId]);
+    $itemIds = $items->fetchAll(PDO::FETCH_COLUMN);
+    $insertItem = pc_prepare_history_insert('pre_cadastro_item', 'id', 'pre_cadastro_id');
+    $insertProducts = pc_prepare_history_insert('pre_cadastro_item_pro', 'pre_cadastro_item_id', 'pre_cadastro_item_id');
+    foreach ($itemIds as $itemId) {
+        $insertItem->execute(['source_id' => $itemId, 'history_parent_id' => $historyHeaderId]);
+        if ($insertItem->rowCount() !== 1) {
+            throw new RuntimeException('Nao foi possivel mover um item para o historico.');
+        }
+        $historyItemId = db()->lastInsertId();
+        $insertProducts->execute(['source_id' => $itemId, 'history_parent_id' => $historyItemId]);
+        $moved['items']++;
+        $moved['products'] += $insertProducts->rowCount();
+    }
 
     $stmt = db()->prepare(
-        "DELETE pro
-           FROM pre_cadastro_item_pro pro
-           INNER JOIN pre_cadastro_item item ON item.id = pro.pre_cadastro_item_id
-          WHERE item.pre_cadastro_id = :id"
+        "DELETE FROM pre_cadastro_item_pro
+          WHERE pre_cadastro_item_id IN (SELECT id FROM pre_cadastro_item WHERE pre_cadastro_id = :id)"
     );
     $stmt->execute(['id' => $preCadastroId]);
 
@@ -1914,7 +2008,7 @@ function pc_gerar_compra_pre_cadastro(int $preCadastroId): array
                  Observacoes, Usuario, Inclusao, Alteracao, Controle)
              VALUES
                 (:CD, :Empresa, :Pedido, :FornecedorCodigo, :Referencia, :DataPedido, :HoraPedido,
-                 :PrevisaoEntrega, :QtdeTotal, :Itens, 0, :QtdeSaldo, :ValorTotal,
+                 :PrevisaoEntrega, 0, 0, 0, 0, 0,
                  :Observacoes, :Usuario, :Inclusao, :Alteracao, 0)"
         );
         $itemStmt = db()->prepare(
@@ -1925,6 +2019,10 @@ function pc_gerar_compra_pre_cadastro(int $preCadastroId): array
                 (:CD, :Pedido, :Produto, :Sequencia, :Distribuidora, :Referencia, :Quantidade,
                  :ValorUnitario, :ValorTotal, 0, :Saldo, :PrevisaoEntrega)"
         );
+        $updateTotals = db()->prepare(
+            'UPDATE compras SET Itens = :itens, QtdeTotal = :quantidade, QtdeSaldo = :saldo, ValorTotal = :valor
+              WHERE CD = :cd AND Pedido = :pedido'
+        );
         $updateItemStmt = db()->prepare("UPDATE pre_cadastro_item SET compra_nro = :pedido WHERE id = :id");
         $updateProductStmt = pc_column_exists('pre_cadastro_item_pro', 'compra_nro')
             ? db()->prepare("UPDATE pre_cadastro_item_pro SET compra_nro = :pedido WHERE id = :id")
@@ -1932,15 +2030,6 @@ function pc_gerar_compra_pre_cadastro(int $preCadastroId): array
 
         foreach ($items as $item) {
             $products = $productsByItem[(int) $item['id']] ?? [];
-            $qtdeTotal = 0.0;
-            $valorTotal = 0.0;
-            foreach ($products as $product) {
-                $qtde = pc_decimal($product['qtde'] ?? 0);
-                $valorUnitario = pc_decimal($product['preco_compra'] ?? 0);
-                $qtdeTotal += $qtde;
-                $valorTotal += $qtde * $valorUnitario;
-            }
-
             $pedido = pc_next_compra_pedido($cd);
             $referenciaMaster = pc_trim($item['referencia_master']);
             $compraStmt->execute([
@@ -1952,10 +2041,6 @@ function pc_gerar_compra_pre_cadastro(int $preCadastroId): array
                 'DataPedido' => $today,
                 'HoraPedido' => $time,
                 'PrevisaoEntrega' => $previsaoEntrega,
-                'QtdeTotal' => $qtdeTotal,
-                'Itens' => count($products),
-                'QtdeSaldo' => $qtdeTotal,
-                'ValorTotal' => round($valorTotal, 2),
                 'Observacoes' => 'Gerado pelo pre-cadastro ' . $preCadastroId . ' a partir do pedido ' . (int) $header['cp_compras_id'] . '.',
                 'Usuario' => $usuario,
                 'Inclusao' => $today,
@@ -1963,6 +2048,8 @@ function pc_gerar_compra_pre_cadastro(int $preCadastroId): array
             ]);
 
             $sequencia = 1;
+            $qtdeTotal = 0.0;
+            $valorTotal = 0.0;
             foreach ($products as $product) {
                 $qtde = pc_decimal($product['qtde'] ?? 0);
                 $valorUnitario = pc_decimal($product['preco_compra'] ?? 0);
@@ -1988,9 +2075,15 @@ function pc_gerar_compra_pre_cadastro(int $preCadastroId): array
                     $updateProductStmt->execute(['pedido' => $pedido, 'id' => (int) $product['id']]);
                 }
                 $created['compras_itens']++;
+                $qtdeTotal += $qtde;
+                $valorTotal += $qtde * $valorUnitario;
                 $sequencia++;
             }
 
+            $updateTotals->execute([
+                'itens' => count($products), 'quantidade' => $qtdeTotal, 'saldo' => $qtdeTotal,
+                'valor' => round($valorTotal, 2), 'cd' => $cd, 'pedido' => $pedido,
+            ]);
             $updateItemStmt->execute(['pedido' => $pedido, 'id' => (int) $item['id']]);
             $created['compras']++;
             $created['pedidos'][] = $pedido;
@@ -2022,6 +2115,9 @@ try {
     }
     if ($action === 'preview') {
         api_response(true, pc_build_preview((int) ($data['pedido_id'] ?? 0)));
+    }
+    if ($action === 'lookup_master') {
+        api_response(true, pc_lookup_product_master(pc_trim($_GET['r1'] ?? ''), pc_trim($_GET['r2'] ?? ''), pc_trim($_GET['r3'] ?? '')));
     }
     if ($action === 'get') {
         api_response(true, pc_load_pre_cadastro((int) ($data['id'] ?? $_GET['id'] ?? 0)));

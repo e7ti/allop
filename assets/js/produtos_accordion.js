@@ -31,6 +31,14 @@ document.addEventListener('DOMContentLoaded', () => {
         return Object.fromEntries([...state.form.querySelectorAll('.pc-editor-control')].map(input => [input.dataset.field,
             input.multiple ? [...input.selectedOptions].map(option => option.value) : (input.hasAttribute('data-decimal-places') ? window.AllopDecimal.canonical(input) : input.value)]));
     }
+    function syncFullPrice(form) {
+        const wholesale = form.querySelector('[data-field="PrecoCompraTabela"]');
+        wholesale.readOnly = form.querySelector('[data-field="PrecoCheio"]').value === 'S';
+        if (wholesale.readOnly) {
+            const retail = form.querySelector('[data-field="PrecoVendaTabela"]');
+            window.AllopDecimal.set(wholesale, window.AllopDecimal.canonical(retail));
+        }
+    }
     function filterValues() {
         const result = Object.fromEntries(new FormData(filterForm));
         filterForm.querySelectorAll('select[multiple][name]').forEach(input => {
@@ -116,6 +124,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
         state.form.querySelectorAll('.pc-fields').forEach(fieldset => { fieldset.disabled = state.readonly; });
+        syncFullPrice(state.form);
         ['Fornecedor', 'Categoria', 'CodFornecedorR3'].forEach(field => { state.form.querySelector('[data-field="' + field + '"]').disabled = state.readonly || state.id !== ''; });
         state.form.querySelectorAll('.pc-tab').forEach(tab => { tab.disabled = state.id === '' && ['fotos', 'historico'].includes(tab.dataset.tab); });
         const remove = state.form.querySelector('.pc-delete'); if (remove) remove.hidden = !state.id;
@@ -232,7 +241,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 tab(state, nodes[index].dataset.tab, true);
             });
         });
-        $(form).on('input change', '.pc-editor-control', () => { if (state.ready) summary(state); });
+        $(form).on('input change', '.pc-editor-control', event => {
+            if (!state.ready) return;
+            if (['PrecoCheio', 'PrecoVendaTabela'].includes(event.target.dataset.field)) syncFullPrice(form);
+            summary(state);
+        });
         $(form).on('change', '[data-field="Grupo"]', () => { if (state.ready) $(form.querySelector('[data-field="GrupoCategoria"]')).val(null).trigger('change'); });
         $(form).on('change', '[data-field="Fornecedor"], [data-field="Categoria"], [data-field="CodFornecedorR3"]', () => {
             if (!state.id) form.querySelector('[data-field="Referencia"]').value = ['Fornecedor', 'Categoria', 'CodFornecedorR3'].map(field => form.querySelector('[data-field="' + field + '"]').value).join('');

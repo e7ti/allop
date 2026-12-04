@@ -141,6 +141,9 @@ final class ProdutosWorkflow
             $values['Inclusao'] = $old['Inclusao'];
         }
         $this->validateProductRelations($values);
+        if ($values['PrecoCheio'] === 'S') {
+            $values['PrecoCompraTabela'] = $values['PrecoVendaTabela'];
+        }
         $this->validatePrices($values);
         $this->write('produtos_cab', $values, 'Referencia', $id);
         $skipped = [];
@@ -291,7 +294,10 @@ final class ProdutosWorkflow
         $count = 0;
         foreach ($grades as $grade) {
             $old = $this->query('SELECT * FROM produtos WHERE Distribuidora = ?' . $this->lock(), [$grade['Distribuidora']])->fetch();
+            $consolidated = ['Consolidado' => 'S'];
             if (!$old) {
+                $grade['CodigoAlternativo'] = '';
+                $consolidated['CodigoAlternativo'] = '';
                 $this->insertProductFromGrade($grade);
             } else {
                 $values = array_intersect_key($grade, $this->schemas['produtos']['fields']);
@@ -307,12 +313,30 @@ final class ProdutosWorkflow
                 }
                 $this->priceLog($code, $grade['Distribuidora'], $old, array_replace($old, $values));
             }
-            $this->query("UPDATE produtos_cab_grade SET Consolidado = 'S' WHERE Distribuidora = ?", [$grade['Distribuidora']]);
+            $this->write('produtos_cab_grade', $consolidated, 'Distribuidora', $grade['Distribuidora']);
             $count++;
         }
         $this->query("UPDATE produtos_cab SET Consolidado = 'S' WHERE Referencia = ? AND NOT EXISTS
             (SELECT 1 FROM produtos_cab_grade WHERE Referencia = ? AND Consolidado = 'N')", [$id, $id]);
         return ['processed' => $count];
+    }
+
+    public function updateExistingProductPrices(string $reference, array $prices, string $now): bool
+    {
+        $product = $this->query('SELECT * FROM produtos WHERE Distribuidora = ? LIMIT 1' . $this->lock(), [$reference])->fetch();
+        if (!$product) {
+            return false;
+        }
+
+        $prices = array_map(static fn($price) => round($price, 2), $prices);
+        if ($product['PrecoCheio'] === 'S') {
+            $prices['PrecoCompraTabela'] = $prices['PrecoVendaTabela'];
+        }
+        $values = $prices + ['Alteracao' => $now, 'Usuario' => $this->usuario];
+        $this->write('produtos', $values, 'Codigo', $product['Codigo']);
+        $this->write('produtos_cab_grade', $values, 'Distribuidora', $product['Distribuidora']);
+        $this->priceLog($product['Codigo'], $product['Distribuidora'], $product, $prices);
+        return true;
     }
 
     // O chamador mantém a transação e o bloqueio compartilhado da numeração.

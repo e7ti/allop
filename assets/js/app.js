@@ -1284,6 +1284,7 @@ function deleteCpCompra(id) {
 }
 
 let preCadastroGroups = [];
+const preCadastroMasterLookups = new WeakMap();
 
 function initPreCadastroProdutos() {
     const cfg = window.preCadastroProdutosConfig;
@@ -1331,10 +1332,13 @@ function initPreCadastroProdutosLista() {
             $button.prop('disabled', true).text('Consolidando...');
             $.post(window.preCadastroProdutosListaConfig.api + '?action=consolidate', { id: id }, function (response) {
                 const created = response.created || {};
-                appOkAlert((response.message || 'Pre-cadastro consolidado.') +
-                    '\nProdutos: ' + (created.produtos_cab || 0) +
-                    '\nGrade: ' + (created.produtos_cab_grade || 0) +
-                    '\nFotos: ' + (created.fotos || 0), 'Pre Cadastro Produtos', function () {
+                const newReferences = created.produtos || 0;
+                const processed = response.processed ?? newReferences;
+                appOkAlert((response.message || 'Pré-cadastro consolidado.') +
+                    '\nReferências consolidadas: ' + processed +
+                    '\nNovas referências: ' + newReferences +
+                    '\nReferências já cadastradas: ' + (processed - newReferences) +
+                    '\nFotos: ' + (created.fotos || 0), 'Pré-cadastro de Produtos', function () {
                     window.location.reload();
                 });
             }, 'json').fail(function (xhr) {
@@ -1488,6 +1492,9 @@ function renderPreCadastroPreview(response) {
         '<div class="text-center text-muted py-3">Nenhum dado gerado.</div>');
     initPreCadastroSelects();
     bindPreCadastroFields();
+    if (!preCadastroIsConsolidado()) {
+        lookupPreCadastroMasters();
+    }
     if (!preCadastroIsEditMode()) {
         focusFirstPreCadastroItem();
     }
@@ -1519,6 +1526,11 @@ function renderPreCadastroGroup(group, groupIndex) {
         '</section>';
 }
 
+function preCadastroRefLabel(code, name) {
+    const description = String(name || '').trim();
+    return code && description && description !== code ? code + ' (' + description + ')' : code || '-';
+}
+
 function renderPreCadastroItem(item, groupIndex, itemIndex) {
     const path = 'data-group-index="' + groupIndex + '" data-item-index="' + itemIndex + '"';
     const itemId = 'pre-cadastro-item-' + groupIndex + '-' + itemIndex;
@@ -1544,8 +1556,8 @@ function renderPreCadastroItem(item, groupIndex, itemIndex) {
         preCadastroMetricBadge('Total', 'R$ ' + formatMoneyBr(itemMetrics.valor)) +
         '</span>' +
         '<span class="pre-cadastro-ref-badges me-3">' +
-        '<span class="pre-cadastro-ref-badge"><small>R1</small><strong>' + escapeHtml(item.r1 || '-') + '</strong></span>' +
-        '<span class="pre-cadastro-ref-badge"><small>R2</small><strong data-ref-field="r2" data-group-index="' + groupIndex + '" data-item-index="' + itemIndex + '">' + escapeHtml(item.r2 || '-') + '</strong></span>' +
+        '<span class="pre-cadastro-ref-badge"><small>R1</small><strong>' + escapeHtml(preCadastroRefLabel(item.r1, item.r1_text)) + '</strong></span>' +
+        '<span class="pre-cadastro-ref-badge"><small>R2</small><strong data-ref-field="r2" data-group-index="' + groupIndex + '" data-item-index="' + itemIndex + '">' + escapeHtml(preCadastroRefLabel(item.r2, item.r2_text)) + '</strong></span>' +
         '</span>' +
         '</button>' +
         '</h2>' +
@@ -1553,6 +1565,9 @@ function renderPreCadastroItem(item, groupIndex, itemIndex) {
         '<div class="accordion-body">' +
         '<div class="card card-slim mb-3">' +
         '<div class="card-body">' +
+        '<div class="alert alert-warning mb-3 d-none pre-cadastro-master-warning" role="status">' +
+        '<strong>Referência master já cadastrada.</strong> Para alterar os dados, use o Cadastro de Produtos.' +
+        '</div>' +
         '<ul class="nav nav-tabs mb-3" role="tablist">' +
         '<li class="nav-item" role="presentation"><button class="nav-link active" id="' + dadosTabId + '-tab" data-bs-toggle="tab" data-bs-target="#' + dadosTabId + '" type="button" role="tab" aria-controls="' + dadosTabId + '" aria-selected="true">Dados</button></li>' +
         '<li class="nav-item" role="presentation"><button class="nav-link" id="' + tributosTabId + '-tab" data-bs-toggle="tab" data-bs-target="#' + tributosTabId + '" type="button" role="tab" aria-controls="' + tributosTabId + '" aria-selected="false">Tributos</button></li>' +
@@ -1858,12 +1873,20 @@ function bindPreCadastroFields() {
 }
 
 function focusFirstPreCadastroItem() {
-    const $opened = $('.pre-cadastro-item-collapse.show').first();
-    if ($opened.length) {
-        window.setTimeout(function () {
-            focusPreCadastroItem($opened);
-        }, 80);
+    const $missingCategory = $('#pre-cadastro-groups select[data-field="r2"]:enabled').filter(function () {
+        return !String($(this).val() || '').trim();
+    }).first();
+    const $item = $missingCategory.length
+        ? $missingCategory.closest('.pre-cadastro-item-collapse')
+        : $('.pre-cadastro-item-collapse.show').first();
+    if (!$item.length) {
+        return;
     }
+    if (!$item.hasClass('show')) {
+        bootstrap.Collapse.getOrCreateInstance($item[0], { toggle: false }).show();
+        return;
+    }
+    focusPreCadastroItem($item);
 }
 
 function focusPreCadastroItem($scope) {
@@ -1922,11 +1945,15 @@ function updatePreCadastroField($field, event) {
             item[field + '_text'] = preCadastroSelectText($field, event, previousValue ? item[field + '_text'] : '');
         }
         if (field === 'r2') {
+            const codeSuffix = ' - ' + value;
+            if (item.r2_text?.endsWith(codeSuffix)) {
+                item.r2_text = item.r2_text.slice(0, -codeSuffix.length);
+            }
             if (!String(group.Categoria || '').trim()) {
                 group.Categoria = value;
                 $('[data-group-categoria-index="' + $field.data('group-index') + '"]').text(value || '-');
             }
-            $('.pre-cadastro-ref-badge [data-ref-field="r2"][data-group-index="' + $field.data('group-index') + '"][data-item-index="' + $field.data('item-index') + '"]').text(value || '-');
+            $('.pre-cadastro-ref-badge [data-ref-field="r2"][data-group-index="' + $field.data('group-index') + '"][data-item-index="' + $field.data('item-index') + '"]').text(preCadastroRefLabel(value, item.r2_text));
         }
         const changedByUser = event.type !== 'sync' && String(previousValue || '') !== String(value || '');
         if (field === 'Grupo' && changedByUser) {
@@ -1935,10 +1962,14 @@ function updatePreCadastroField($field, event) {
         if (field === 'grupo_categoria' && changedByUser) {
             resetPreCadastroCategoriaDependents($field, item);
         }
-        if (event.type !== 'sync' && (field === 'setor_laranja' || field === 'preco_cheio')) {
+        if (event.type !== 'sync' && !preCadastroItemAgrupaDuplicados(item) && (field === 'setor_laranja' || field === 'preco_cheio')) {
             const sizeProductIndexes = String($field.attr('data-size-product-indexes') || '').split(',').filter(Boolean);
             if (sizeProductIndexes.length) {
                 sizeProductIndexes.forEach(function (productIndex) {
+                    const $productField = $('.pre-cadastro-field:enabled[data-group-index="' + $field.data('group-index') + '"][data-item-index="' + $field.data('item-index') + '"][data-product-index="' + productIndex + '"][data-field="' + field + '"]');
+                    if (!$productField.length) {
+                        return;
+                    }
                     const product = item.products[Number(productIndex)];
                     if (product) {
                         product[field] = value;
@@ -1946,13 +1977,12 @@ function updatePreCadastroField($field, event) {
                             applyPreCadastroPrecoCheio(product, value);
                         }
                     }
-                    const $productField = $('.pre-cadastro-field[data-group-index="' + $field.data('group-index') + '"][data-item-index="' + $field.data('item-index') + '"][data-product-index="' + productIndex + '"][data-field="' + field + '"]');
                     $productField.val(value);
                     updatePreCadastroToggleVisual($productField);
                     refreshPreCadastroProductPrices($productField);
                 });
             } else {
-                const $itemFields = $('.pre-cadastro-field[data-group-index="' + $field.data('group-index') + '"][data-item-index="' + $field.data('item-index') + '"][data-field="' + field + '"]');
+                const $itemFields = $('.pre-cadastro-field:enabled[data-group-index="' + $field.data('group-index') + '"][data-item-index="' + $field.data('item-index') + '"][data-field="' + field + '"]');
                 $itemFields.val(value);
                 $itemFields.each(function () {
                     const $itemField = $(this);
@@ -1970,6 +2000,9 @@ function updatePreCadastroField($field, event) {
         }
     }
     recalcPreCadastroReferences();
+    if (event.type !== 'sync' && (field === 'r2' || field === 'r3' || field === 'cor')) {
+        lookupPreCadastroMaster(item, $field.closest('.pre-cadastro-item-collapse'));
+    }
 }
 
 function preCadastroSelectText($field, event, fallback) {
@@ -2054,56 +2087,147 @@ function recalcPreCadastroReferences() {
     });
 }
 
+function applyPreCadastroMaster(item, $scope, values) {
+    Object.assign(item, values);
+    const $fields = $scope.find('.pre-cadastro-field').not('[data-product-index]');
+    $fields.each(function () {
+        const field = this.dataset.field;
+        if (!Object.hasOwn(values, field)) {
+            return;
+        }
+        const value = String(values[field] ?? '');
+        if (this.tagName === 'SELECT') {
+            if (value !== '') {
+                const option = Array.from(this.options).find(option => option.value === value);
+                if (option) {
+                    option.text = item[field + '_text'] || value;
+                } else {
+                    this.add(new Option(item[field + '_text'] || value, value));
+                }
+            }
+            $(this).val(value || null).trigger('change.select2');
+        } else {
+            this.value = value;
+            updatePreCadastroToggleVisual($(this));
+        }
+    });
+    $fields.filter('.pre-cadastro-select').each(function () {
+        updatePreCadastroDependentSelectEnabled($(this));
+    });
+}
+
+function setPreCadastroVariantValues($row, product, values) {
+    Object.assign(product, values);
+    $row.find('.pre-cadastro-toggle-value').each(function () {
+        $(this).val(product[this.dataset.field] || 'N');
+        updatePreCadastroToggleVisual($(this));
+    });
+    refreshPreCadastroProductPrices($row.find('select[data-field="cor"]'));
+}
+
+function updatePreCadastroCatalogLocks(item, $scope, lookup) {
+    const consolidated = preCadastroIsConsolidado();
+    const masterLocked = consolidated || Boolean(lookup.pending || lookup.master);
+    $scope.find('.pre-cadastro-master-warning').toggleClass('d-none', !lookup.master);
+    const $itemFields = $scope.find('.pre-cadastro-field')
+        .not('[data-product-index], [data-field="r2"], [data-field="r3"], [data-field="agrupar_cores_duplicadas"]');
+    $itemFields.prop('disabled', masterLocked);
+    $itemFields.closest('.pre-cadastro-toggle').find('.pre-cadastro-toggle-input').prop('disabled', masterLocked);
+    $itemFields.filter('select').each(function () {
+        if (!masterLocked) {
+            updatePreCadastroDependentSelectEnabled($(this));
+        }
+        $(this).trigger('change.select2');
+    });
+
+    $scope.find('.pre-cadastro-product').each(function () {
+        const $row = $(this);
+        const product = item.products[Number(this.dataset.productIndex)];
+        const reference = String(product.referencia || '').toUpperCase();
+        const variant = product.tamanho && product.cor ? lookup.registered?.get(reference) : null;
+        if (variant && !lookup.originalProducts.has(product)) {
+            lookup.originalProducts.set(product, {
+                preco_cheio: product.preco_cheio, setor_laranja: product.setor_laranja,
+                preco_atacado: product.preco_atacado, preco_atacado_anterior: product.preco_atacado_anterior
+            });
+            applyPreCadastroPrecoCheio(product, 'N');
+            setPreCadastroVariantValues($row, product, {
+                preco_cheio: variant.PrecoCheio || 'N', setor_laranja: variant.SetorLaranja || 'N'
+            });
+        }
+        const disabled = consolidated || Boolean(lookup.pending || variant);
+        this.title = variant ? 'Variação já cadastrada' : '';
+        $row.find('.pre-cadastro-toggle-value, .pre-cadastro-toggle-input').prop('disabled', disabled);
+        $row.find('select[data-field="cor"]').prop('disabled', disabled).trigger('change.select2');
+    });
+}
+
+function lookupPreCadastroMaster(item, $scope) {
+    const [r1, r2, r3] = [item.r1, item.r2, item.r3].map(value => String(value ?? '').trim());
+    const reference = r1 && r1.length <= 2 && r2 && r2.length <= 2 && /^\d{4}$/.test(r3) ? r1 + r2 + r3 : '';
+    const previous = preCadastroMasterLookups.get(item);
+    if (previous?.reference === reference && !previous.failed) {
+        updatePreCadastroCatalogLocks(item, $scope, previous);
+        return previous.promise;
+    }
+    if (previous?.original) {
+        applyPreCadastroMaster(item, $scope, previous.original);
+    }
+    if (previous?.originalProducts.size) {
+        $scope.find('.pre-cadastro-product').each(function () {
+            const product = item.products[Number(this.dataset.productIndex)];
+            if (previous.originalProducts.has(product)) {
+                setPreCadastroVariantValues($(this), product, previous.originalProducts.get(product));
+            }
+        });
+    }
+    const lookup = { reference, pending: Boolean(reference), originalProducts: new Map() };
+    preCadastroMasterLookups.set(item, lookup);
+    updatePreCadastroCatalogLocks(item, $scope, lookup);
+    if (!reference) {
+        return true;
+    }
+
+    lookup.promise = Promise.resolve($.getJSON(window.preCadastroProdutosConfig.api, {
+        action: 'lookup_master', r1, r2, r3
+    })).then(function (response) {
+        if (preCadastroMasterLookups.get(item) !== lookup) {
+            return false;
+        }
+        lookup.pending = false;
+        lookup.master = response.master;
+        lookup.registered = new Map((response.registered || []).map(variant => [variant.Distribuidora.toUpperCase(), variant]));
+        if (lookup.master) {
+            lookup.original = Object.fromEntries(Object.keys(response.master).map(field => [field, item[field]]));
+            applyPreCadastroMaster(item, $scope, response.master);
+        }
+        updatePreCadastroCatalogLocks(item, $scope, lookup);
+        return true;
+    }, function () {
+        lookup.failed = true;
+        lookup.pending = false;
+        if (preCadastroMasterLookups.get(item) === lookup) {
+            updatePreCadastroCatalogLocks(item, $scope, lookup);
+        }
+        return false;
+    });
+    return lookup.promise;
+}
+
+function lookupPreCadastroMasters() {
+    return Promise.all(preCadastroGroups.flatMap(function (group, groupIndex) {
+        return (group.items || []).map(function (item, itemIndex) {
+            return lookupPreCadastroMaster(item, $('#pre-cadastro-item-' + groupIndex + '-' + itemIndex + '-collapse'));
+        });
+    }));
+}
+
 function preCadastroItemAgrupaDuplicados(item) {
     const value = String(item.agrupar_cores_duplicadas ?? 'S').trim().toUpperCase();
     return ['S', 'SIM', '1', 'TRUE', 'ON'].indexOf(value) >= 0;
 }
 
-function mergePreCadastroProdutoDuplicado(target, product) {
-    target.qtde = (Number(target.qtde) || 0) + (Number(product.qtde) || 0);
-    ['preco_fornecedor', 'preco_compra', 'preco_atacado', 'preco_varejo'].forEach(function (field) {
-        target[field] = Math.max(Number(target[field]) || 0, Number(product[field]) || 0);
-    });
-    if (!String(target.sku || '').trim() && String(product.sku || '').trim()) {
-        target.sku = String(product.sku || '').trim();
-    }
-    target.valor_total_produto = (Number(target.qtde) || 0) * (Number(target.preco_compra) || 0);
-}
-
-function consolidatePreCadastroDuplicateProducts(groups) {
-    return groups.map(function (group) {
-        const items = (group.items || []).map(function (item) {
-            if (!preCadastroItemAgrupaDuplicados(item) || !Array.isArray(item.products)) {
-                return item;
-            }
-            const aggregated = {};
-            const order = [];
-            item.products.forEach(function (product) {
-                const key = String(product.referencia || '') ||
-                    (String(item.referencia_fornecedor || '') + '|' + String(product.tamanho || '') + '|' + String(product.cor || ''));
-                if (!aggregated[key]) {
-                    aggregated[key] = Object.assign({}, product);
-                    aggregated[key].qtde = Number(product.qtde) || 0;
-                    aggregated[key].preco_fornecedor = Number(product.preco_fornecedor) || 0;
-                    aggregated[key].preco_compra = Number(product.preco_compra) || 0;
-                    aggregated[key].preco_atacado = Number(product.preco_atacado) || 0;
-                    aggregated[key].preco_varejo = Number(product.preco_varejo) || 0;
-                    aggregated[key].valor_total_produto = aggregated[key].qtde * aggregated[key].preco_compra;
-                    order.push(key);
-                    return;
-                }
-                mergePreCadastroProdutoDuplicado(aggregated[key], product);
-            });
-            const products = order.map(function (key) {
-                return aggregated[key];
-            });
-            return { ...item, products };
-        });
-        return { ...group, items };
-    });
-}
-
-function savePreCadastroProdutos() {
+async function savePreCadastroProdutos() {
     if (preCadastroIsConsolidado()) {
         appOkAlert('Pre-cadastro consolidado nao pode ser editado.', appAlertTitle('warning'));
         setPreCadastroReadOnly();
@@ -2112,17 +2236,24 @@ function savePreCadastroProdutos() {
 
     syncPreCadastroFields();
     recalcPreCadastroReferences();
+    $('#btn-pre-cadastro-save').prop('disabled', true);
+    const lookups = await lookupPreCadastroMasters();
+    if (lookups.includes(false)) {
+        $('#btn-pre-cadastro-save').prop('disabled', false);
+        appOkAlert('Não foi possível conferir as referências no cadastro de produtos. Tente gravar novamente.', appAlertTitle('warning'));
+        return;
+    }
     const errors = preCadastroValidationErrors();
     if (errors.length) {
+        $('#btn-pre-cadastro-save').prop('disabled', false);
         appOkAlert('Revise os campos obrigatórios antes de gravar:\n' + errors.join('\n'), appAlertTitle('warning'));
         return;
     }
-    $('#btn-pre-cadastro-save').prop('disabled', true);
     const preCadastroId = Number(window.preCadastroProdutosConfig.preCadastroId || 0);
     const action = preCadastroId > 0 ? 'update' : 'save';
     $.post(window.preCadastroProdutosConfig.api + '?action=' + action, {
         id: preCadastroId,
-        groups_json: JSON.stringify(consolidatePreCadastroDuplicateProducts(preCadastroGroups))
+        groups_json: JSON.stringify(preCadastroGroups)
     }, function (response) {
         const created = response.created || {};
         const voltarAoGrid = preCadastroId <= 0 ? function () {
@@ -2144,7 +2275,7 @@ function savePreCadastroProdutos() {
 }
 
 function syncPreCadastroFields() {
-    $('.pre-cadastro-field').each(function () {
+    $('.pre-cadastro-field:enabled').each(function () {
         updatePreCadastroField($(this), { type: 'sync' });
     });
 }
@@ -2158,7 +2289,11 @@ function preCadastroValidationErrors() {
         }
         (group.items || []).forEach(function (item, itemIndex) {
             const label = 'Grupo ' + (groupIndex + 1) + ', item ' + (itemIndex + 1);
+            const masterExists = Boolean(preCadastroMasterLookups.get(item)?.master);
             Object.entries(requiredItemFields).forEach(function ([field, fieldLabel]) {
+                if (masterExists && !['r1', 'r2', 'r3'].includes(field)) {
+                    return;
+                }
                 const value = String(item[field] ?? '').trim();
                 if (value === '') {
                     errors.push(label + ': informe ' + fieldLabel + '.');
